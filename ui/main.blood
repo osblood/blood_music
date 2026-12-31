@@ -64,7 +64,74 @@ priv fn run_pending_mlx_ops(mut s: Model, now_ns: u64, mut last_poll_ns: u64) ->
         s.pending_mlx_refresh = false
         s.model_status = music_engine.mlx_install_status(s.host_caps.acemusic_bin, s.host_caps.models_dir)
         s.mlx_info = music_engine.mlx_probe(music_engine.MLX_DEFAULT_URL)
+        let prev_omlx_model = s.omlx_info.active_model.clone()
+        s.omlx_info = music_engine.omlx_probe(music_engine.OMLX_DEFAULT_URL)
+        if !prev_omlx_model.is_empty() && s.omlx_info.online {
+            for m in s.omlx_info.models {
+                if m == prev_omlx_model { s.omlx_info.active_model = prev_omlx_model.clone() }
+            }
+        }
         changed = true
+    }
+
+    // 1b. Qwen4 on local oMLX songwriting expansion & lyric rewriting
+    if s.pending_omlx_expand {
+        s.pending_omlx_expand = false
+        let raw_cap = s.caption_area.value().to_owned()
+        let exp = music_engine.omlx_expand_song(s.omlx_info.url, s.omlx_info.active_model, raw_cap, s.instrumental_only)
+        if !exp.title.is_empty() { s.draft_title = exp.title.clone() }
+        s.caption_area = poraui.TextAreaState.new(exp.caption.clone())
+        s.lyrics_area = poraui.TextAreaState.new(exp.lyrics.clone())
+        if exp.bpm >= 50 && exp.bpm <= 200 { s.draft_bpm = exp.bpm.to_f64() }
+        if !exp.keyscale.is_empty() { s.draft_key = exp.keyscale.clone() }
+        s.simple_mode = false
+        if exp.used_llm {
+            s.push_toast("Expanded by Qwen4", "${exp.title} (${exp.bpm} BPM · ${exp.keyscale}) via ${exp.model_used}")
+        } else {
+            s.push_toast("Expanded Prompt", "Generated full description and Verse/Chorus lyrics")
+        }
+        changed = true
+    }
+    if !s.pending_omlx_rewrite_id.is_empty() {
+        let sid = s.pending_omlx_rewrite_id.clone()
+        s.pending_omlx_rewrite_id = ""
+        if s.session.get_song(sid) is .Some(cur) {
+            let new_lyr = music_engine.omlx_rewrite_lyrics(s.omlx_info.url, s.omlx_info.active_model, cur.caption, cur.lyrics)
+            if new_lyr is .Some(rewritten) {
+                let opts = cur.options
+                opts.seed += 19
+                let rec = s.session.generate_song("${cur.title} (Qwen4 Rewrite)", cur.caption, rewritten, opts, cur.id, "rewrite") catch {
+                    music_engine.EngineError { detail } => {
+                        s.push_toast("Rewrite Error", detail, .Danger)
+                        return true
+                    }
+                }
+                s.sync_studio_abc()
+                s.tex_dirty = true
+                if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                    if s.session.find_index(rec.id) is .Some(idx) {
+                        s.session.songs[idx].status = .Generating
+                        s.session.songs[idx].backend_used = "flash_mlx"
+                    }
+                    s.pending_mlx_submit_id = rec.id.clone()
+                    s.mlx_stage_text = "Rendering Qwen4 rewrite on Apple MLX..."
+                    s.push_toast("Qwen4 Rewrite -> MLX", "New lyrics written; rendering 48 kHz audio now!")
+                } else {
+                    s.push_toast("Qwen4 Rewrite Ready", rec.title)
+                }
+                changed = true
+            } else {
+                let rec = s.session.replace_section(cur.id, 8, 16, 0) catch {
+                    music_engine.EngineError { detail } => {
+                        s.push_toast("Rewrite Error", detail, .Danger)
+                        return true
+                    }
+                }
+                s.sync_studio_abc(); s.tex_dirty = true
+                s.push_toast("Section Rewritten", rec.title)
+                changed = true
+            }
+        }
     }
 
     // 2. Submit newly queued song to local MLX daemon (non-blocking POST /api/sessions)
@@ -216,9 +283,14 @@ pub fn main() -> u8 {
         s.host_caps = move caps
         s.model_status = music_engine.mlx_install_status(s.host_caps.acemusic_bin, s.host_caps.models_dir)
         s.mlx_info = music_engine.mlx_probe(music_engine.MLX_DEFAULT_URL)
+        s.omlx_info = music_engine.omlx_probe(music_engine.OMLX_DEFAULT_URL)
         if s.mlx_info.readiness == "ready" {
             s.session.backend.active_backend = .Mlx
-            s.status_msg = "MLX Ready — ACE Music V1 Flash (${s.mlx_info.flash_precision}) active"
+            if s.omlx_info.online {
+                s.status_msg = "MLX Ready (${s.mlx_info.flash_precision}) + oMLX (${s.omlx_info.active_model})"
+            } else {
+                s.status_msg = "MLX Ready — ACE Music V1 Flash (${s.mlx_info.flash_precision}) active"
+            }
         }
         let last_tick_ns = std.perf.now_ns()
         let last_mlx_poll_ns: u64 = 0

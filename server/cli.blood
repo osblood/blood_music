@@ -124,6 +124,24 @@ pub fn try_cli(args: Vec<str>) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, 
             }
             .Some(0u8)
         }
+        "expand" => {
+            let idea = first_positional(args)
+            let instr = has_flag(args, "--instrumental")
+            let omlx = music_engine.omlx_probe(music_engine.OMLX_DEFAULT_URL)
+            let model = flag_val(args, "", "--model") ?? omlx.active_model
+            let exp = music_engine.omlx_expand_song(omlx.url, model, idea, instr)
+            if has_flag(args, "--json") {
+                print_line(std.json.encode(exp))
+            } else {
+                let via = if exp.used_llm { "oMLX (${exp.model_used})" } else { "offline template" }
+                print_line("Expanded via $via:")
+                print_line("Title:   ${exp.title}")
+                print_line("BPM/Key: ${exp.bpm} BPM · ${exp.keyscale}")
+                print_line("Caption: ${exp.caption}")
+                print_line("Lyrics:\n${exp.lyrics}")
+            }
+            .Some(0u8)
+        }
         "plan" => {
             let caption = first_positional(args)
             let lyrics = flag_val(args, "", "--lyrics") ?? ""

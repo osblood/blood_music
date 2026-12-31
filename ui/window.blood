@@ -94,7 +94,7 @@ priv fn draw_create_composer(s: Model, mut v: ui.View<Msg>) {
                 v.row("simple_row", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
                     poraui.toggle_button(mut v, "md_simple", if s.simple_mode { "Simple" } else { "Advanced" }, s.simple_mode, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .ToggleSimpleMode)
                     poraui.toggle_button(mut v, "md_instr", "Instrumental", s.instrumental_only, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .ToggleInstrumental)
-                    poraui.button(mut v, "expand_btn", "Expand", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .ExpandSimple)
+                    poraui.button(mut v, "expand_btn", if s.omlx_info.online { "Qwen4 Expand" } else { "Expand" }, t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .ExpandSimple)
                     v.spacer("sm_sp", .Fill, .Hug)
                     poraui.button(mut v, "clear_btn", "Clear", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .ClearDraft)
                 }
@@ -779,7 +779,29 @@ priv fn draw_settings_view(s: Model, mut v: ui.View<Msg>) {
                 }
             }
 
-            // Card 2: How to Use Guide
+            // Card 2: Local oMLX AI Songwriter (Qwen4)
+            v.col("omlx_card", ui.Box {
+                w: .Fill, pad: ui.Insets.all(12.0), gap: 8.0
+                style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(if s.omlx_info.online { p.accent } else { p.border }), border_w: 1.0, radius: 8.0 })
+            }) { mut v =>
+                v.row("omlx_hdr_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                    poraui.text(mut v, "omlx_hdr", "AI Songwriter & Lyricist LLM — Local oMLX (${s.omlx_info.url})", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+                    v.spacer("omlx_sp", .Fill, .Hug)
+                    poraui.chip(mut v, "omlx_chip", if s.omlx_info.online { "oMLX Ready · ${s.omlx_info.active_model}" } else { "oMLX Offline (start on :8000)" }, t, poraui.Chip { size: .Sm, color: if s.omlx_info.online { .Success } else { .Default } })
+                }
+                poraui.text(mut v, "omlx_desc", "Two-stage local Apple Silicon pipeline: Qwen4 on oMLX (:8000) writes production captions, multilingual lyrics, BPM/key plans (Qwen4 Expand) and creative Rewrites (~1–2 s); ACE Music V1 Flash (:23765) synthesizes the 48 kHz studio vocals & instruments (~5–15 s).", t, poraui.Text { size: 11.5 })
+                if s.omlx_info.models.len() > 0 {
+                    v.row("omlx_models_row", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        let limit = std.num.min(s.omlx_info.models.len(), 4u64)
+                        for mi in 0..limit {
+                            let mid = s.omlx_info.models[mi].clone()
+                            poraui.toggle_button(mut v, "omlx_m_$mi", mid.clone(), s.omlx_info.active_model == mid, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetOmlxModel { model: mid })
+                        }
+                    }
+                }
+            }
+
+            // Card 3: How to Use Guide
             v.col("guide_card", ui.Box {
                 w: .Fill, pad: ui.Insets.all(12.0), gap: 5.0
                 style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 8.0 })

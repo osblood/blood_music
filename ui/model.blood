@@ -117,6 +117,7 @@ pub enum Msg {
     StartMlxEngine
     StopMlxEngine
     RefreshModelStatus
+    SetOmlxModel { model: str }
     RequestExport { kind: str }
 }
 
@@ -182,9 +183,12 @@ pub struct Model {
     pub play_trigger: bool = false
     pub stop_trigger: bool = false
 
-    // Pending host operations (real TTS synthesis, Flash MLX generation, model downloads, disk export)
+    // Pending host operations (real TTS synthesis, Flash MLX generation, oMLX Qwen4 LLM, disk export)
     pub mlx_info: music_engine.MlxServiceInfo = music_engine.MlxServiceInfo {}
     pub model_status: music_engine.ModelInstallStatus = music_engine.ModelInstallStatus {}
+    pub omlx_info: music_engine.OmlxInfo = music_engine.OmlxInfo {}
+    pub pending_omlx_expand: bool = false
+    pub pending_omlx_rewrite_id: str = ""
     pub pending_mlx_download: bool = false
     pub pending_mlx_start: bool = false
     pub pending_mlx_stop: bool = false
@@ -307,12 +311,18 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
             if s.instrumental_only { s.lyrics_area = poraui.TextAreaState.new("[Instrumental]") }
         }
         .ExpandSimple => {
-            let raw_cap = s.caption_area.value().to_owned()
-            let (cap, lyr) = music_engine.expand_simple_idea(raw_cap, s.instrumental_only)
-            s.caption_area = poraui.TextAreaState.new(cap)
-            s.lyrics_area = poraui.TextAreaState.new(lyr)
-            s.simple_mode = false
-            s.push_toast("Expanded Prompt", "Generated full description and Verse/Chorus lyrics")
+            if s.omlx_info.online && !s.omlx_info.active_model.is_empty() {
+                s.pending_omlx_expand = true
+                s.status_msg = "Qwen4 (${s.omlx_info.active_model}) expanding song idea..."
+                s.push_toast("AI Songwriter (oMLX)", "Expanding with ${s.omlx_info.active_model}...")
+            } else {
+                let raw_cap = s.caption_area.value().to_owned()
+                let (cap, lyr) = music_engine.expand_simple_idea(raw_cap, s.instrumental_only)
+                s.caption_area = poraui.TextAreaState.new(cap)
+                s.lyrics_area = poraui.TextAreaState.new(lyr)
+                s.simple_mode = false
+                s.push_toast("Expanded Prompt", "Generated full description and Verse/Chorus lyrics")
+            }
         }
         .RandomExample => {
             s.draft_seed += 23
@@ -513,11 +523,17 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
         }
         .RewriteSong => {
             let cur = s.current_song()
-            let rec = s.session.replace_section(cur.id, 8, 16, 0) catch {
-                music_engine.EngineError { detail } => { s.push_toast("Rewrite Error", detail, .Danger); return }
+            if s.omlx_info.online && !s.omlx_info.active_model.is_empty() && cur.task_kind == .Song {
+                s.pending_omlx_rewrite_id = cur.id.clone()
+                s.status_msg = "Qwen4 (${s.omlx_info.active_model}) rewriting lyrics..."
+                s.push_toast("AI Rewrite (oMLX)", "Rewriting lyrics with ${s.omlx_info.active_model}...")
+            } else {
+                let rec = s.session.replace_section(cur.id, 8, 16, 0) catch {
+                    music_engine.EngineError { detail } => { s.push_toast("Rewrite Error", detail, .Danger); return }
+                }
+                s.sync_studio_abc(); s.tex_dirty = true
+                s.push_toast("Section Rewritten", rec.title)
             }
-            s.sync_studio_abc(); s.tex_dirty = true
-            s.push_toast("Section Rewritten", rec.title)
         }
         .InsertSong => {
             let cur = s.current_song()
@@ -859,7 +875,11 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
         }
         .RefreshModelStatus => {
             s.pending_mlx_refresh = true
-            s.status_msg = "Refreshing local model & MLX engine status..."
+            s.status_msg = "Refreshing local model, MLX & oMLX status..."
+        }
+        .SetOmlxModel { model } => {
+            s.omlx_info.active_model = model.clone()
+            s.push_toast("oMLX Model Selected", model)
         }
         .RequestExport { kind } => {
             s.pending_export = kind.clone()

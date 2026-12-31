@@ -1,0 +1,263 @@
+/// Local oMLX OpenAI-compatible LLM client (`http://127.0.0.1:8000`) for Qwen4 songwriting,
+/// prompt expansion, structured lyrics authoring, lyric rewrites, and Spin DJ concepts.
+/// Pairs directly with ACE Music V1 Flash on Apple MLX (`http://127.0.0.1:23765`) for 48 kHz audio.
+namespace music_engine
+
+pub const OMLX_DEFAULT_URL: str = "http://127.0.0.1:8000"
+
+/// Live status of the local oMLX server and discovered Qwen4 / LLM models.
+@derive(std.Json)
+pub struct OmlxInfo {
+    pub online: bool = false
+    pub url: str = "http://127.0.0.1:8000"
+    pub active_model: str = ""
+    pub models: Vec<str> = []
+}
+
+/// Structured songwriting output produced by Qwen4 on oMLX for ACE Music V1 Flash.
+@derive(std.Json)
+pub struct ExpandedSongPrompt {
+    pub title: str = ""
+    pub caption: str = ""
+    pub lyrics: str = ""
+    pub bpm: u32 = 0
+    pub keyscale: str = ""
+    pub used_llm: bool = false
+    pub model_used: str = ""
+}
+
+@derive(std.Json)
+priv struct OmlxModelItem {
+    id: str = ""
+    model_type: str = ""
+}
+
+@derive(std.Json)
+priv struct OmlxModelsResp {
+    data: Vec<OmlxModelItem> = []
+}
+
+@derive(std.Json)
+priv struct OmlxChatMsg {
+    role: str = ""
+    content: str = ""
+}
+
+@derive(std.Json)
+priv struct OmlxTemplateKwargs {
+    enable_thinking: bool = false
+}
+
+@derive(std.Json)
+priv struct OmlxChatReq {
+    model: str = ""
+    messages: Vec<OmlxChatMsg> = []
+    max_tokens: u32 = 512
+    temperature: f64 = 0.75
+    chat_template_kwargs: OmlxTemplateKwargs = OmlxTemplateKwargs {}
+}
+
+@derive(std.Json)
+priv struct OmlxChoiceMsg {
+    content: str = ""
+}
+
+@derive(std.Json)
+priv struct OmlxChoice {
+    message: OmlxChoiceMsg = OmlxChoiceMsg {}
+}
+
+@derive(std.Json)
+priv struct OmlxChatResp {
+    choices: Vec<OmlxChoice> = []
+}
+
+@derive(std.Json)
+priv struct OmlxSongJson {
+    title: str = ""
+    caption: str = ""
+    lyrics: str = ""
+    bpm: u32 = 0
+    key: str = ""
+}
+
+/// Pick the best available Qwen4 model from oMLX's `/v1/models` list.
+priv fn pick_best_qwen4_model(models: Vec<str>) -> str {
+    // 1. Prefer verified fast Qwen4 MTP checkpoints first
+    for m in models {
+        if m == "Qwen4-35B-A3B-oQ6e-mtp" { return m.clone() }
+    }
+    for m in models {
+        if std.text.contains(m, "Qwen4") && !std.text.contains(m, "Dflash2") {
+            return m.clone()
+        }
+    }
+    for m in models {
+        if std.text.contains(m, "Qwen") { return m.clone() }
+    }
+    if models.len() > 0 { return models[0].clone() }
+    ""
+}
+
+/// Probe `GET /v1/models` on the local oMLX server (1s timeout).
+pub fn omlx_probe(base_url: str) -> OmlxInfo needs { std.sys.Process } {
+    let url = if base_url.trim().is_empty() { OMLX_DEFAULT_URL } else { base_url.trim().clone() }
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("--max-time")
+    cmd.args.push("1")
+    cmd.args.push("$url/v1/models")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(res) = out else { return OmlxInfo { url } }
+    if res.status != (.Code { code: 0 }) { return OmlxInfo { url } }
+
+    let decoded: Option<OmlxModelsResp> = try std.json.decode<OmlxModelsResp>(res.stdout)
+    let .Some(resp) = decoded else { return OmlxInfo { url } }
+    let qwen_ids: Vec<str> = []
+    let other_ids: Vec<str> = []
+    for item in resp.data {
+        if item.model_type != "audio_tts" && !item.id.is_empty() {
+            if std.text.contains(item.id, "Qwen4") && !std.text.contains(item.id, "Dflash2") {
+                qwen_ids.push(item.id.clone())
+            } else {
+                other_ids.push(item.id.clone())
+            }
+        }
+    }
+    let ids: Vec<str> = []
+    for m in qwen_ids { ids.push(m.clone()) }
+    for m in other_ids { ids.push(m.clone()) }
+    let best = pick_best_qwen4_model(ids)
+    OmlxInfo {
+        online: ids.len() > 0
+        url
+        active_model: best
+        models: move ids
+    }
+}
+
+priv fn strip_json_fences(raw: str) -> str {
+    let t = raw.trim()
+    let start_idx: Option<u64> = try std.text.find(t, "{")
+    let .Some(s) = start_idx else { return t.clone() }
+    let bytes = std.bytes.of_str(t)
+    let end = bytes.len()
+    let found_end = false
+    while end > s {
+        end -= 1
+        if bytes[end] == 125u8 {
+            found_end = true
+            break
+        }
+    }
+    if !found_end { return t.clone() }
+    let out: Vec<u8> = []
+    for i in s..(end + 1) {
+        out.push(bytes[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Call `POST /v1/chat/completions` on local oMLX with fast non-thinking mode.
+pub fn omlx_chat(base_url: str, model: str, system_prompt: str, user_prompt: str, max_tokens: u32) -> str
+    needs { std.sys.Fs, std.sys.Process }
+    fails { EngineError }
+{
+    let url = if base_url.trim().is_empty() { OMLX_DEFAULT_URL } else { base_url.trim().clone() }
+    let msgs: Vec<OmlxChatMsg> = [
+        OmlxChatMsg { role: "system", content: system_prompt.clone() }
+        OmlxChatMsg { role: "user", content: user_prompt.clone() }
+    ]
+    let req = OmlxChatReq {
+        model: model.clone()
+        messages: move msgs
+        max_tokens
+        temperature: 0.75
+        chat_template_kwargs: OmlxTemplateKwargs { enable_thinking: false }
+    }
+    let payload = std.json.encode(req)
+    let tmp_req = "/tmp/blood_music_omlx_req.json"
+    let pb = std.bytes.of_str(payload)
+    std.sys.Fs.write_atomic(tmp_req, pb.view_of()) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
+    }
+
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("--max-time")
+    cmd.args.push("30")
+    cmd.args.push("-X")
+    cmd.args.push("POST")
+    cmd.args.push("-H")
+    cmd.args.push("Content-Type: application/json")
+    cmd.args.push("--data-binary")
+    cmd.args.push("@$tmp_req")
+    cmd.args.push("$url/v1/chat/completions")
+
+    let res = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, .. } => fail EngineError { detail: "oMLX curl I/O ($kind)" }
+        std.sys.Nonzero { .. } => fail EngineError { detail: "oMLX unreachable at $url" }
+    }
+    let decoded: Option<OmlxChatResp> = try std.json.decode<OmlxChatResp>(res.stdout)
+    let .Some(resp) = decoded else {
+        fail EngineError { detail: "oMLX returned unexpected payload: ${res.stdout}" }
+    }
+    if resp.choices.len() == 0 {
+        fail EngineError { detail: "oMLX returned empty choices" }
+    }
+    resp.choices[0].message.content.trim().clone()
+}
+
+/// Use Qwen4 on local oMLX to expand a brief idea into a rich ACE Music V1 Flash production
+/// description, structured lyrics, BPM, and musical key.
+pub fn omlx_expand_song(base_url: str, model: str, idea: str, instrumental: bool) -> ExpandedSongPrompt
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let clean = idea.trim()
+    if clean.is_empty() || model.trim().is_empty() {
+        let (cap, lyr) = expand_simple_idea(idea, instrumental)
+        return ExpandedSongPrompt { title: "New Song", caption: cap, lyrics: lyr, bpm: 112, keyscale: "C major", used_llm: false }
+    }
+    let instr_note = if instrumental {
+        "The user wants an INSTRUMENTAL track: set lyrics to \"[Instrumental]\"."
+    } else {
+        "Write vivid, singable, structured lyrics with [Intro], [Verse 1], [Chorus], [Verse 2], [Outro] tags matching the language of the idea."
+    }
+    let sys = "You are a Grammy-level music producer writing prompts for ACE Music V1 Flash (48 kHz AI audio synthesizer). Respond ONLY with valid JSON: {\"title\":\"short 2-4 word title\",\"caption\":\"rich 1-2 sentence musical style, instruments, vocal tone, mood, tempo, production texture\",\"lyrics\":\"structured lyrics with section tags\",\"bpm\":112,\"key\":\"F major\"}. $instr_note"
+    let raw = omlx_chat(base_url, model, sys, "Song idea: $clean", 550) catch {
+        EngineError { .. } => {
+            let (cap, lyr) = expand_simple_idea(idea, instrumental)
+            return ExpandedSongPrompt { title: "New Song", caption: cap, lyrics: lyr, bpm: 112, keyscale: "C major", used_llm: false }
+        }
+    }
+    let cleaned_json = strip_json_fences(raw)
+    let parsed: Option<OmlxSongJson> = try std.json.decode<OmlxSongJson>(cleaned_json)
+    if parsed is .Some(obj) && !obj.caption.trim().is_empty() {
+        let lyr = if instrumental { "[Instrumental]" } else if obj.lyrics.trim().is_empty() { "[Instrumental]" } else { obj.lyrics.trim().clone() }
+        return ExpandedSongPrompt {
+            title: if obj.title.trim().is_empty() { "New Song" } else { obj.title.trim().clone() }
+            caption: obj.caption.trim().clone()
+            lyrics: lyr
+            bpm: if obj.bpm >= 50 && obj.bpm <= 200 { obj.bpm } else { 112 }
+            keyscale: if obj.key.trim().is_empty() { "C major" } else { obj.key.trim().clone() }
+            used_llm: true
+            model_used: model.clone()
+        }
+    }
+    let (cap, lyr) = expand_simple_idea(idea, instrumental)
+    ExpandedSongPrompt { title: "New Song", caption: cap, lyrics: lyr, bpm: 112, keyscale: "C major", used_llm: false }
+}
+
+/// Use Qwen4 on local oMLX to creatively rewrite lyrics while preserving song structure and vibe.
+pub fn omlx_rewrite_lyrics(base_url: str, model: str, caption: str, current_lyrics: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if model.trim().is_empty() { return .None }
+    let sys = "You are a songwriter rewriting lyrics for ACE Music V1 Flash. Output ONLY the rewritten lyrics with [Intro], [Verse], [Chorus], [Bridge], [Outro] tags — no explanations or markdown fences."
+    let prompt = "Music style: $caption\n\nRewrite these lyrics with fresh imagery and stronger rhythmic hooks (same language):\n$current_lyrics"
+    let out = omlx_chat(base_url, model, sys, prompt, 450) catch {
+        EngineError { .. } => return .None
+    }
+    if out.trim().is_empty() { return .None }
+    .Some(out.trim().clone())
+}
