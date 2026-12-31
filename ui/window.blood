@@ -59,6 +59,9 @@ priv fn draw_top_bar(s: Model, mut v: ui.View<Msg>) {
         v.spacer("sp_r", .Fill, .Hug)
 
         poraui.button(mut v, "opts_btn", "Options", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm, icon: .Some(.Settings) }, .OpenModal { modal: .GenerateOptions })
+        if s.dock_enabled {
+            poraui.button(mut v, "dock_back", "Back to Blood OS", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm, icon: .Some(.ArrowLeft) }, .DockBack)
+        }
         poraui.button(
             mut v, "theme_btn", if s.dark { "Light" } else { "Dark" }, t,
             poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm, icon: .Some(if s.dark { .Sun } else { .Moon }), icon_only: true },

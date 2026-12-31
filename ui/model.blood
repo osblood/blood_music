@@ -15,6 +15,7 @@ pub enum ModalKind {
 pub enum Msg {
     TabNav { nav: poraui.Navigation }
     ToggleTheme
+    DockBack
     OpenModal { modal: ModalKind }
     CloseModal
     DismissToast { key: str }
@@ -225,6 +226,8 @@ pub struct Model {
     pub status_msg: str = "Ready — ACE Music V1 Flash (32L, 2 passes, 200 examples)"
     pub toasts: Vec<poraui.Toast> = []
     pub toast_seq: u64 = 1
+    pub dock_enabled: bool = false
+    pub dock_back_pending: bool = false
 
     // GPU texture handles
     pub cover_tex: ui.ImageId = ui.ImageId.none()
@@ -309,6 +312,9 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
             s.dark = !s.dark
             s.theme = make_theme(s.dark)
             s.tex_dirty = true
+        }
+        .DockBack => {
+            s.dock_back_pending = true
         }
         .OpenModal { modal } => s.modal = modal
         .CloseModal => s.modal = .None
