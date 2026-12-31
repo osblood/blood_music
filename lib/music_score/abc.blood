@@ -1,0 +1,404 @@
+/// ABC notation parser, formatter, transposer, octave shifter, and musical score generator.
+namespace music_score
+
+/// A single compiled note or rest event for synthesis and piano-roll visualization.
+@derive(std.Json)
+pub struct NoteEvent {
+    /// MIDI note number (60 = C4). Negative for rests.
+    pub midi_pitch: i32 = 60
+    pub start_beat: f64 = 0.0
+    pub duration_beats: f64 = 1.0
+    pub velocity: f32 = 0.8
+    pub chord: str = ""
+    pub lyric: str = ""
+    pub is_rest: bool = false
+}
+
+/// Parsed and editable ABC musical score.
+@derive(std.Json)
+pub struct AbcScore {
+    pub index: u32 = 1
+    pub title: str = "Untitled"
+    pub meter: str = "4/4"
+    pub unit_note: str = "1/4"
+    pub tempo_bpm: u32 = 120
+    pub key: str = "C major"
+    pub body: str = ""
+    pub notes: Vec<NoteEvent> = []
+    pub chords: Vec<str> = []
+}
+
+/// Convert MIDI note number (e.g. 69 = A4) to frequency in Hz.
+pub fn midi_to_hz(midi: i32) -> f64 {
+    440.0 * std.f64.pow(2.0, (midi - 69).to_f64() / 12.0)
+}
+
+/// Parse key name (e.g. "A minor", "F# major", "Bb minor", "Dm", "G") into `(root_pc 0..11, is_minor)`.
+pub fn parse_key_root(key: str) -> (i32, bool) {
+    let k = key.trim()
+    if k.is_empty() { return (0, false) }
+    let lo = std.text.ascii_lower_str(k)
+    let is_minor = lo.contains("min") || (lo.ends_with("m") && !lo.ends_with("maj"))
+    let b0 = k.byte(0)
+    let pc: i32 = match b0 {
+        'C' | 'c' => 0
+        'D' | 'd' => 2
+        'E' | 'e' => 4
+        'F' | 'f' => 5
+        'G' | 'g' => 7
+        'A' | 'a' => 9
+        'B' | 'b' => 11
+        _ => 0
+    }
+    if k.len() >= 2 {
+        let b1 = k.byte(1)
+        if b1 == '#' { pc = (pc + 1) % 12 }
+        else if b1 == 'b' { pc = (pc + 11) % 12 }
+    }
+    if k.contains("♭") { pc = (pc + 11) % 12 }
+    if k.contains("♯") { pc = (pc + 1) % 12 }
+    (pc, is_minor)
+}
+
+/// Format a pitch class `0..11` and mode back to a human-readable key string.
+pub fn format_key_name(pc: i32, is_minor: bool) -> str {
+    let names: Vec<str> = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    let idx = ((pc % 12) + 12) % 12
+    let root = names[idx.to_u64()].clone()
+    if is_minor { "$root minor" } else { "$root major" }
+}
+
+/// Convert a MIDI pitch (e.g. 60 = C4) to an ABC note token (`C`, `^C`, `c`, `c'`, `C,`).
+pub fn midi_to_abc(midi: i32) -> str {
+    let pc = ((midi % 12) + 12) % 12
+    let oct = (midi / 12) - 1 // MIDI 60 -> octave 4 (C4 = uppercase C in ABC)
+    let (acc, letter): (str, u8) = match pc {
+        0 => ("", 'C')
+        1 => ("^", 'C')
+        2 => ("", 'D')
+        3 => ("^", 'D')
+        4 => ("", 'E')
+        5 => ("", 'F')
+        6 => ("^", 'F')
+        7 => ("", 'G')
+        8 => ("^", 'G')
+        9 => ("", 'A')
+        10 => ("^", 'A')
+        _ => ("", 'B')
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str(acc)
+    if oct >= 5 {
+        b.push_byte(letter + 32u8) // lowercase c..b for octave 5
+        for _ in 5..oct { b.push_byte('\'') }
+    } else {
+        b.push_byte(letter)
+        if oct < 4 {
+            let downs = 4 - oct
+            for _ in 0..downs { b.push_byte(',') }
+        }
+    }
+    b.to_str() catch { _ => "C" }
+}
+
+/// Parse an ABC notation string into an `AbcScore` with compiled `NoteEvent`s.
+pub fn parse_abc(abc_text: str) -> AbcScore {
+    let score = AbcScore {}
+    let body_lines: Vec<str> = []
+
+    for raw in abc_text.replace("\r\n", "\n").lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("%") { continue }
+        if line.len() >= 2 && line.byte(1) == ':' {
+            let tag = line.byte(0)
+            let val = line[2..line.len()].trim()
+            match tag {
+                'X' => {
+                    let p: Option<u64> = try std.num.parse_u64(val)
+                    if p is .Some(v) { score.index = v.to_u32() }
+                }
+                'T' => { if !val.is_empty() { score.title = val.clone() } }
+                'M' => { if !val.is_empty() { score.meter = val.clone() } }
+                'L' => { if !val.is_empty() { score.unit_note = val.clone() } }
+                'Q' => {
+                    // Handle "1/4=120" or "120"
+                    let bpm_str = if val.contains("=") {
+                        let eq = val.find("=") catch { _ => 0 }
+                        val[eq + 1..val.len()].trim()
+                    } else {
+                        val
+                    }
+                    let p: Option<u64> = try std.num.parse_u64(bpm_str)
+                    if p is .Some(v) { score.tempo_bpm = std.num.clamp(v.to_u32(), 40u32, 240u32) }
+                }
+                'K' => { if !val.is_empty() { score.key = val.clone() } }
+                _ => ()
+            }
+        } else {
+            body_lines.push(line.clone())
+        }
+    }
+
+    score.body = std.text.join(body_lines, "\n")
+
+    // Unit beat scale (default L:1/4 = 1.0 beat; L:1/8 = 0.5 beat).
+    let unit_beats: f64 = if score.unit_note == "1/8" { 0.5 } else if score.unit_note == "1/16" { 0.25 } else if score.unit_note == "1/2" { 2.0 } else { 1.0 }
+
+    let beat: f64 = 0.0
+    let pending_chord = ""
+    let body = score.body.clone()
+    let i: u64 = 0
+    let n = body.len()
+
+    while i < n {
+        let ch = body.byte(i)
+        if ch == ' ' || ch == '\t' || ch == '\n' || ch == '|' || ch == ':' || ch == '[' || ch == ']' {
+            i += 1
+            continue
+        }
+        // Chord symbol: "Am7"
+        if ch == '"' {
+            let j = i + 1
+            while j < n && body.byte(j) != '"' { j += 1 }
+            if j > i + 1 {
+                pending_chord = body[i + 1..j].clone()
+                score.chords.push(pending_chord.clone())
+            }
+            i = if j < n { j + 1 } else { n }
+            continue
+        }
+        // Accidental
+        let acc: i32 = 0
+        if ch == '^' { acc = 1; i += 1 }
+        else if ch == '_' { acc = -1; i += 1 }
+        else if ch == '=' { acc = 0; i += 1 }
+        if i >= n { break }
+
+        let note_ch = body.byte(i)
+        let is_rest = note_ch == 'z' || note_ch == 'Z'
+        let base_pc: i32 = match note_ch {
+            'C' | 'c' => 0
+            'D' | 'd' => 2
+            'E' | 'e' => 4
+            'F' | 'f' => 5
+            'G' | 'g' => 7
+            'A' | 'a' => 9
+            'B' | 'b' => 11
+            _ => -1
+        }
+        if !is_rest && base_pc < 0 {
+            i += 1
+            continue
+        }
+        let oct: i32 = if note_ch >= 'a' && note_ch <= 'g' { 5 } else { 4 }
+        i += 1
+        while i < n {
+            let oc = body.byte(i)
+            if oc == '\'' { oct += 1; i += 1 }
+            else if oc == ',' { oct -= 1; i += 1 }
+            else { break }
+        }
+        // Optional length multiplier/divider (e.g. 2, 3, /2, 3/2)
+        let num_val: f64 = 1.0
+        let den_val: f64 = 1.0
+        if i < n && body.byte(i) >= '0' && body.byte(i) <= '9' {
+            let start_d = i
+            while i < n && body.byte(i) >= '0' && body.byte(i) <= '9' { i += 1 }
+            let parsed: Option<u64> = try std.num.parse_u64(body[start_d..i].clone())
+            if parsed is .Some(v) && v > 0 { num_val = v.to_f64() }
+        }
+        if i < n && body.byte(i) == '/' {
+            i += 1
+            if i < n && body.byte(i) >= '0' && body.byte(i) <= '9' {
+                let start_d = i
+                while i < n && body.byte(i) >= '0' && body.byte(i) <= '9' { i += 1 }
+                let parsed: Option<u64> = try std.num.parse_u64(body[start_d..i].clone())
+                if parsed is .Some(v) && v > 0 { den_val = v.to_f64() }
+            } else {
+                den_val = 2.0
+            }
+        }
+        let dur_beats = unit_beats * (num_val / den_val)
+        let midi = if is_rest { -1i32 } else { (oct + 1) * 12 + base_pc + acc }
+        score.notes.push(NoteEvent {
+            midi_pitch: midi
+            start_beat: beat
+            duration_beats: dur_beats
+            velocity: 0.82
+            chord: pending_chord.clone()
+            lyric: ""
+            is_rest
+        })
+        pending_chord = ""
+        beat += dur_beats
+    }
+
+    move score
+}
+
+/// Format an `AbcScore` back into canonical ABC notation text.
+pub fn AbcScore.to_abc(sc: AbcScore) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("X:${sc.index}\n")
+    b.push_str("T:${sc.title}\n")
+    b.push_str("M:${sc.meter}\n")
+    b.push_str("L:${sc.unit_note}\n")
+    b.push_str("Q:1/4=${sc.tempo_bpm}\n")
+    b.push_str("K:${sc.key}\n")
+    b.push_str("${sc.body}\n")
+    b.to_str() catch { _ => "" }
+}
+
+/// Rebuild ABC body text from compiled `notes` (grouped into 4-beat bars).
+pub fn rebuild_body_from_notes(notes: Vec<NoteEvent>, beats_per_bar: f64 = 4.0) -> str {
+    let b = std.bytes.Bytes.new()
+    let bar_acc: f64 = 0.0
+    let bars_on_line: u32 = 0
+    for ev in notes {
+        if !ev.chord.is_empty() {
+            b.push_str("\"${ev.chord}\"")
+        }
+        if ev.is_rest || ev.midi_pitch < 0 {
+            b.push_byte('z')
+        } else {
+            b.push_str(midi_to_abc(ev.midi_pitch))
+        }
+        if ev.duration_beats >= 1.9 {
+            let mult = std.f64.round(ev.duration_beats).to_u32()
+            if mult > 1 { b.push_str("$mult") }
+        } else if ev.duration_beats <= 0.6 {
+            b.push_str("/2")
+        }
+        b.push_byte(' ')
+        bar_acc += ev.duration_beats
+        if bar_acc >= beats_per_bar - 0.01 {
+            b.push_str("| ")
+            bar_acc = 0.0
+            bars_on_line += 1
+            if bars_on_line >= 4 {
+                b.push_byte('\n')
+                bars_on_line = 0
+            }
+        }
+    }
+    b.push_str("|]")
+    b.to_str() catch { _ => "" }
+}
+
+/// Transpose the entire score by `semitones` (positive or negative) and update key & body.
+pub fn AbcScore.transpose(sc: AbcScore, semitones: i32) -> AbcScore {
+    let (pc, is_minor) = parse_key_root(sc.key)
+    let new_key = format_key_name(pc + semitones, is_minor)
+    let new_notes: Vec<NoteEvent> = []
+    for ev in sc.notes {
+        let next = ev.clone()
+        if !next.is_rest && next.midi_pitch >= 0 {
+            next.midi_pitch = std.num.clamp(next.midi_pitch + semitones, 24i32, 108i32)
+        }
+        new_notes.push(move next)
+    }
+    let bpb = if sc.meter.starts_with("3") { 3.0 } else if sc.meter.starts_with("6") { 6.0 } else { 4.0 }
+    let body = rebuild_body_from_notes(new_notes, bpb)
+    AbcScore {
+        index: sc.index
+        title: sc.title.clone()
+        meter: sc.meter.clone()
+        unit_note: "1/4"
+        tempo_bpm: sc.tempo_bpm
+        key: new_key
+        body
+        notes: move new_notes
+        chords: sc.chords.clone()
+    }
+}
+
+/// Shift vocal/melody pitch by `octaves` (e.g. +1 or -1).
+pub fn AbcScore.shift_octave(sc: AbcScore, octaves: i32) -> AbcScore {
+    sc.transpose(octaves * 12)
+}
+
+/// Generate a musical ABC score deterministically from a `SongPlan`, `lyrics`, and `seed`.
+@overflow(wrap)
+pub fn generate_abc_from_plan(title: str, plan: music_core.SongPlan, lyrics: str, seed: u64) -> AbcScore {
+    let (root_pc, is_minor) = parse_key_root(plan.keyscale)
+    let scale: Vec<i32> = if is_minor {
+        [0, 2, 3, 5, 7, 8, 10, 12]
+    } else {
+        [0, 2, 4, 5, 7, 9, 11, 12]
+    }
+    let chord_names: Vec<str> = if is_minor {
+        [
+            format_chord(root_pc, true),
+            format_chord(root_pc + 8, false),
+            format_chord(root_pc + 3, false),
+            format_chord(root_pc + 10, false),
+        ]
+    } else {
+        [
+            format_chord(root_pc, false),
+            format_chord(root_pc + 9, true),
+            format_chord(root_pc + 5, false),
+            format_chord(root_pc + 7, false),
+        ]
+    }
+    let bpb: u32 = if plan.timesignature == "3" { 3 } else if plan.timesignature == "6" { 6 } else { 4 }
+    let meter_str = "$bpb/4"
+    let total_beats = std.num.clamp(((plan.duration.to_f64() * plan.bpm.to_f64()) / 60.0).to_u32(), 16u32, 256u32)
+    let total_bars = std.num.max(4u32, total_beats / bpb)
+
+    let notes: Vec<NoteEvent> = []
+    let chords_used: Vec<str> = []
+    let rng = seed ^ 0x9E3779B97F4A7C15u64
+    let beat: f64 = 0.0
+    let sections = music_core.parse_lyrics(lyrics, plan.duration)
+
+    for bar in 0..total_bars {
+        let chord_idx = (bar % 4).to_u64()
+        let chord_sym = chord_names[chord_idx].clone()
+        chords_used.push(chord_sym.clone())
+
+        // Chorus bars lift register slightly for musical contrast.
+        let sec_idx = ((bar.to_u64() * sections.len()) / total_bars.to_u64())
+        let sec_tag = if sec_idx < sections.len() { std.text.ascii_lower_str(sections[sec_idx].tag) } else { "" }
+        let lift: i32 = if sec_tag.contains("chorus") || sec_tag.contains("solo") { 5 } else { 0 }
+
+        for step in 0..bpb {
+            rng = (rng * 6364136223846793005u64) + 1442695040888963407u64
+            let pick = (rng >> 33) % 8
+            let is_rest = step == bpb - 1 && ((rng >> 17) % 5) == 0
+            let base_midi = 60 + root_pc + scale[pick] + lift
+            let midi = if is_rest { -1i32 } else { std.num.clamp(base_midi, 52i32, 84i32) }
+            let chord_here = if step == 0 { chord_sym.clone() } else { "" }
+            notes.push(NoteEvent {
+                midi_pitch: midi
+                start_beat: beat
+                duration_beats: 1.0
+                velocity: if step == 0 { 0.90 } else { 0.76 }
+                chord: move chord_here
+                lyric: ""
+                is_rest
+            })
+            beat += 1.0
+        }
+    }
+
+    let body = rebuild_body_from_notes(notes, bpb.to_f64())
+    AbcScore {
+        index: 1
+        title: if title.trim().is_empty() { "Untitled Song" } else { title.trim().clone() }
+        meter: meter_str
+        unit_note: "1/4"
+        tempo_bpm: plan.bpm
+        key: plan.keyscale.clone()
+        body
+        notes: move notes
+        chords: move chords_used
+    }
+}
+
+priv fn format_chord(pc: i32, is_minor: bool) -> str {
+    let names: Vec<str> = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    let idx = ((pc % 12) + 12) % 12
+    let root = names[idx.to_u64()].clone()
+    if is_minor { "${root}m" } else { move root }
+}

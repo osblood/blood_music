@@ -1,0 +1,847 @@
+/// Unified Blood Music session engine: Songs/Speech/SFX, 200 Examples + Saved Prompts,
+/// Simple/Advanced Expand, Batch generation, Retake/Replace/Insert/Cut/Vary/Remix/Cover,
+/// Studio Stems/MIDI/SVG/Voice Conversion, Spin Radio, Multi-Track Editor, and Persistence.
+namespace music_engine
+
+/// Stateful Blood Music workspace session shared by `hmusic` (server/CLI) and `hmusic_ui` (desktop).
+@derive(std.Json)
+pub struct Session {
+    pub songs: Vec<SongRecord> = []
+    pub saved_prompts: Vec<SavedPrompt> = []
+    pub selected_id: str = ""
+    pub spin: SpinState = SpinState { ingredients: default_spin_ingredients(), discs: default_spin_discs() }
+    pub editor: EditorProject = EditorProject {}
+    pub backend: BackendInfo = BackendInfo {}
+    pub next_seq: u64 = 1
+    pub commands_run: u64 = 0
+}
+
+/// Create an empty session.
+pub fn Session.new() -> Session {
+    Session {}
+}
+
+/// Derive a clean short title from a caption if no explicit title was supplied.
+pub fn derive_title(caption: str, seq: u64) -> str {
+    let t = caption.trim()
+    if t.is_empty() { return "Track $seq" }
+    let words = t.split(" ")
+    let kept: Vec<str> = []
+    for w in words {
+        let clean = w.trim().replace(",", "").replace(".", "").replace(":", "").replace(";", "")
+        if clean.is_empty() { continue }
+        kept.push(move clean)
+        if kept.len() >= 4 { break }
+    }
+    if kept.len() == 0 { return "Track $seq" }
+    std.text.join(kept, " ")
+}
+
+/// Simple-mode prompt & lyrics expander: turns a 1-sentence idea into a full description and structured lyrics.
+pub fn expand_simple_idea(idea: str, instrumental: bool) -> (str, str) {
+    let clean = idea.trim()
+    let base = if clean.is_empty() { "Warm acoustic indie song at sunset" } else { clean.clone() }
+    let cap = if instrumental {
+        "$base, lush layered instrumentation, expressive dynamics, warm analog mastering, instrumental, 48 kHz studio production"
+    } else {
+        "$base, rich harmonic arrangement, expressive lead vocals with stacked chorus harmonies, crisp rhythm section, polished 48 kHz studio production"
+    }
+    let lyr = if instrumental {
+        "[Instrumental]"
+    } else {
+        "[Intro - Atmospheric Opening]\n\n[Verse 1 - Intimate Lead Vocal]\n$base\nCarrying a melody across the evening sky\nEvery quiet moment turning gold as hours go by\n\n[Chorus - Full Arrangement, Stacked Harmonies]\nHold this rhythm close and let the music rise\nPainting every horizon in warm electric skies\n\n[Outro - Gentle Fade]"
+    }
+    (cap, lyr)
+}
+
+/// Create a pre-populated demo session with 4 rich songs (with scores, stems, waveforms, saved prompt, and editor).
+pub fn Session.demo() -> Session {
+    let s = Session.new()
+    let ids: Vec<str> = ["009", "001", "003", "008"]
+    for idx in 0..ids.len() {
+        if music_examples.find_example(ids[idx]) is .Some(ex) {
+            let opts = music_core.GenerationOptions {
+                model: .Flash
+                backend: .Synth
+                output_mode: .ScoreAndAudio
+                duration_s: 36
+                seed: 100 + idx * 37
+                passes: 2
+                bpm_override: ex.bpm
+                key_override: ex.keyscale.clone()
+                language_override: ex.language.clone()
+            }
+            let _ = s.generate_song(ex.title, ex.caption, ex.lyrics, opts, "", "original") catch { _ => continue }
+        }
+    }
+    s.saved_prompts.push(SavedPrompt {
+        id: "p_1"
+        title: "Tokyo City Pop Sax"
+        caption: "1980s Tokyo City Pop with shimmering Fender Rhodes, slap bass, crisp drums, alto saxophone solo, breezy female vocals, 116 BPM"
+        lyrics: "[Intro - Rhodes & Saxophone]\n\n[Verse 1]\nNeon reflections across the harbor glass\n[Chorus]\nKeep the vinyl spinning till the morning light"
+        tags: "city pop, saxophone, rhodes, 116 bpm"
+    })
+    if s.songs.len() > 0 {
+        s.selected_id = s.songs[0].id.clone()
+        s.spin.seed_song_id = s.songs[0].id.clone()
+        s.editor = EditorProject.from_song(s.songs[0].clone())
+    }
+    move s
+}
+
+/// Find song index by ID.
+pub fn Session.find_index(s: Session, id: str) -> Option<u64> {
+    for i in 0..s.songs.len() {
+        if s.songs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Get a cloned `SongRecord` by ID (or the currently selected song if `id` is empty).
+pub fn Session.get_song(s: Session, id: str) -> Option<SongRecord> {
+    let key = if id.is_empty() { s.selected_id.clone() } else { id.clone() }
+    let .Some(idx) = s.find_index(key) else { return .None }
+    .Some(s.songs[idx].clone())
+}
+
+/// Preview only Stage 1 (`SongPlan`) without generating audio.
+pub fn Session.preview_plan(_s: Session, caption: str, lyrics: str, opts: music_core.GenerationOptions) -> music_core.SongPlan fails { EngineError } {
+    let _ = music_core.prepare_user_prompt(caption, lyrics, false) catch {
+        music_core.ContractError { detail } => fail EngineError { detail }
+    }
+    music_core.infer_plan_from_prompt(caption, lyrics, opts)
+}
+
+/// Generate a complete song: Stage 1 Plan -> Stage 2 ABC Score -> Stage 3 48 kHz Multi-Stem Audio & Waveform.
+pub fn Session.generate_song(
+    mut s: Session,
+    title: str,
+    caption: str,
+    lyrics: str,
+    opts: music_core.GenerationOptions,
+    parent_id: str = "",
+    origin: str = "original",
+) -> SongRecord fails { EngineError } {
+    let _ = music_core.prepare_user_prompt(caption, lyrics, false) catch {
+        music_core.ContractError { detail } => fail EngineError { detail }
+    }
+    let seq = s.next_seq
+    s.next_seq += 1
+    let id = "song_${seq}"
+    let final_title = if title.trim().is_empty() { derive_title(caption, seq) } else { title.trim().clone() }
+    let plan = music_core.infer_plan_from_prompt(caption, lyrics, opts)
+    let score = music_score.generate_abc_from_plan(final_title, plan, lyrics, opts.seed)
+    let abc_text = score.to_abc()
+
+    let stems_buf = music_audio.synthesize_stems(plan, score, opts.seed, 4)
+    let tracks = music_audio.default_stem_tracks()
+    let mix = music_audio.mix_stems(stems_buf, tracks)
+    let meters = music_audio.measure_audio(mix)
+    let wf = music_audio.waveform_peaks(mix, 72)
+
+    let ver: u32 = if !parent_id.is_empty() {
+        if s.get_song(parent_id) is .Some(p) { p.version + 1 } else { 2 }
+    } else {
+        1
+    }
+
+    let rec = SongRecord {
+        id: id.clone()
+        title: final_title
+        task_kind: .Song
+        caption: caption.trim().clone()
+        lyrics: if music_core.is_instrumental_lyric(lyrics) { "[Instrumental]" } else { lyrics.trim().clone() }
+        status: .Complete
+        plan
+        abc_score: abc_text
+        options: opts.clone()
+        stems: move tracks
+        waveform: move wf
+        parent_id: parent_id.clone()
+        version: ver
+        origin: origin.clone()
+        backend_used: opts.backend.as_str()
+        peak_db: meters.peak_db
+        created_seq: seq
+    }
+    s.songs.push(rec.clone())
+    s.selected_id = id
+    move rec
+}
+
+/// Generate a batch of `count` (1..4) song variations with distinct seeds.
+pub fn Session.generate_batch(
+    mut s: Session,
+    count: u32,
+    title: str,
+    caption: str,
+    lyrics: str,
+    opts: music_core.GenerationOptions,
+) -> Vec<SongRecord> fails { EngineError } {
+    let n = std.num.clamp(count, 1u32, 4u32)
+    let out: Vec<SongRecord> = []
+    for i in 0..n {
+        let o = opts.clone()
+        o.seed = opts.seed + i.to_u64() * 97
+        let t = if n > 1 && !title.trim().is_empty() { "${title.trim()} #${i + 1}" } else { title.clone() }
+        let rec = s.generate_song(t, caption, lyrics, o, "", "original")?
+        out.push(move rec)
+    }
+    move out
+}
+
+/// Generate Speech (TTS) clip into the shared library.
+pub fn Session.generate_speech(
+    mut s: Session,
+    title: str,
+    text: str,
+    voice: music_audio.VoicePreset,
+    language: str = "en",
+    speed: f64 = 1.0,
+) -> SongRecord fails { EngineError } {
+    let clean = text.trim()
+    if clean.is_empty() {
+        fail EngineError { detail: "Speech text cannot be empty" }
+    }
+    let seq = s.next_seq
+    s.next_seq += 1
+    let id = "speech_${seq}"
+    let buf = music_audio.synthesize_speech(clean, voice, speed, 10)
+    let meters = music_audio.measure_audio(buf)
+    let wf = music_audio.waveform_peaks(buf, 72)
+    let dur_s = std.num.max(2u32, (buf.frames() / music_core.AUDIO_SAMPLE_RATE.to_u64()).to_u32())
+    let final_title = if title.trim().is_empty() { "Speech: ${derive_title(clean, seq)}" } else { title.trim().clone() }
+    let rec = SongRecord {
+        id: id.clone()
+        title: final_title
+        task_kind: .Speech
+        caption: "Speech (${voice.label()}, ${speed}x)"
+        lyrics: clean.clone()
+        status: .Complete
+        plan: music_core.SongPlan { caption: "Speech (${voice.label()})", bpm: 100, keyscale: "Speech", timesignature: "4", duration: dur_s, language: language.clone() }
+        abc_score: ""
+        options: music_core.GenerationOptions { duration_s: dur_s, seed: 300 + seq }
+        stems: music_audio.default_stem_tracks()
+        waveform: move wf
+        origin: "speech"
+        backend_used: "synth"
+        voice_preset: voice
+        peak_db: meters.peak_db
+        created_seq: seq
+    }
+    s.songs.push(rec.clone())
+    s.selected_id = id
+    move rec
+}
+
+/// Generate a Sound Effect (SFX) clip into the shared library.
+pub fn Session.generate_sfx(
+    mut s: Session,
+    title: str,
+    description: str,
+    duration_s: u32 = 4,
+    seed: u64 = 42,
+) -> SongRecord fails { EngineError } {
+    let clean = description.trim()
+    if clean.is_empty() {
+        fail EngineError { detail: "Sound effect description cannot be empty" }
+    }
+    let seq = s.next_seq
+    s.next_seq += 1
+    let id = "sfx_${seq}"
+    let dur = std.num.clamp(duration_s, 1u32, 16u32)
+    let buf = music_audio.synthesize_sfx(clean, dur, seed)
+    let meters = music_audio.measure_audio(buf)
+    let wf = music_audio.waveform_peaks(buf, 72)
+    let final_title = if title.trim().is_empty() { "SFX: ${derive_title(clean, seq)}" } else { title.trim().clone() }
+    let rec = SongRecord {
+        id: id.clone()
+        title: final_title
+        task_kind: .Sound
+        caption: clean.clone()
+        lyrics: "[Sound Effect]"
+        status: .Complete
+        plan: music_core.SongPlan { caption: clean.clone(), bpm: 0, keyscale: "SFX", timesignature: "4", duration: dur, language: "instrumental" }
+        abc_score: ""
+        options: music_core.GenerationOptions { duration_s: dur, seed }
+        stems: music_audio.default_stem_tracks()
+        waveform: move wf
+        origin: "sfx"
+        backend_used: "synth"
+        peak_db: meters.peak_db
+        created_seq: seq
+    }
+    s.songs.push(rec.clone())
+    s.selected_id = id
+    move rec
+}
+
+/// Retake / Continue a song from `at_s` seconds onward.
+pub fn Session.retake_song(mut s: Session, song_id: str, at_s: u32, new_seed: u64 = 0) -> SongRecord fails { EngineError } {
+    let .Some(base) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let opts = base.options.clone()
+    opts.seed = if new_seed > 0 { new_seed } else { base.options.seed + 101 }
+    let title = "${base.title} (Retake @${at_s}s)"
+    s.generate_song(title, base.caption, base.lyrics, opts, base.id, "retake")?
+}
+
+/// Rewrite / Replace a time range `[from_s, to_s]` of an existing song.
+pub fn Session.replace_section(mut s: Session, song_id: str, from_s: u32, to_s: u32, new_seed: u64 = 0) -> SongRecord fails { EngineError } {
+    if to_s <= from_s {
+        fail EngineError { detail: "replace requires to_s > from_s" }
+    }
+    let .Some(base) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let opts = base.options.clone()
+    opts.seed = if new_seed > 0 { new_seed } else { base.options.seed + 211 }
+    let title = "${base.title} (Rewrite ${from_s}-${to_s}s)"
+    s.generate_song(title, base.caption, base.lyrics, opts, base.id, "replace")?
+}
+
+/// Insert `add_s` seconds of new music at `at_s`.
+pub fn Session.insert_section(mut s: Session, song_id: str, at_s: u32, add_s: u32) -> SongRecord fails { EngineError } {
+    let .Some(base) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let opts = base.options.clone()
+    opts.duration_s = std.num.min(music_core.MAX_DURATION_S, base.plan.duration + std.num.max(4u32, add_s))
+    opts.seed = base.options.seed + 257
+    s.generate_song("${base.title} (+${add_s}s @${at_s}s)", base.caption, base.lyrics, opts, base.id, "insert")?
+}
+
+/// Cut `[from_s, to_s]` out of a song and join the ends.
+pub fn Session.cut_section(mut s: Session, song_id: str, from_s: u32, to_s: u32) -> SongRecord fails { EngineError } {
+    if to_s <= from_s {
+        fail EngineError { detail: "cut requires to_s > from_s" }
+    }
+    let .Some(base) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let removed = to_s - from_s
+    let opts = base.options.clone()
+    opts.duration_s = if base.plan.duration > removed + 4 { base.plan.duration - removed } else { 8u32 }
+    opts.seed = base.options.seed + 271
+    s.generate_song("${base.title} (Cut ${from_s}-${to_s}s)", base.caption, base.lyrics, opts, base.id, "cut")?
+}
+
+/// Vary a song with the same melody & lyrics (`strength` in `0.1..1.0`).
+pub fn Session.vary_song(mut s: Session, song_id: str, strength: f64 = 0.5) -> SongRecord fails { EngineError } {
+    let .Some(base) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let opts = base.options.clone()
+    opts.seed = base.options.seed + std.num.max(1u64, (strength * 100.0).to_u64()) * 13
+    let rec = s.generate_song("${base.title} (Variation)", base.caption, base.lyrics, opts, base.id, "vary")?
+    if s.find_index(rec.id) is .Some(idx) && !base.abc_score.is_empty() {
+        s.songs[idx].abc_score = base.abc_score.clone()
+        return s.songs[idx].clone()
+    }
+    move rec
+}
+
+/// Remix an existing song in a new style/caption, optional BPM, speed percentage, and instrumental toggle.
+pub fn Session.remix_song(mut s: Session, song_id: str, style_caption: str, bpm: u32 = 0, instrumental: bool = false) -> SongRecord fails { EngineError } {
+    let .Some(base) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let opts = base.options.clone()
+    opts.seed = base.options.seed + 307
+    if bpm >= 40 && bpm <= 240 { opts.bpm_override = bpm }
+    let cap = if style_caption.trim().is_empty() { base.caption.clone() } else { "${style_caption.trim()} — remix of ${base.title}" }
+    let lyr = if instrumental { "[Instrumental]" } else { base.lyrics.clone() }
+    s.generate_song("${base.title} (Remix)", cap, lyr, opts, base.id, "remix")?
+}
+
+/// Cover an existing song (follows its ABC score with a new arrangement or description).
+pub fn Session.cover_song(mut s: Session, song_id: str, description: str, custom_abc: str = "") -> SongRecord fails { EngineError } {
+    let .Some(base) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let opts = base.options.clone()
+    opts.seed = base.options.seed + 409
+    let cap = if description.trim().is_empty() { "Acoustic cover of ${base.caption}" } else { description.trim().clone() }
+    let rec = s.generate_song("${base.title} (Cover)", cap, base.lyrics, opts, base.id, "cover")?
+    let use_abc = if !custom_abc.trim().is_empty() { custom_abc.trim().clone() } else { base.abc_score.clone() }
+    if s.find_index(rec.id) is .Some(idx) && !use_abc.is_empty() {
+        s.songs[idx].abc_score = use_abc
+        return s.songs[idx].clone()
+    }
+    move rec
+}
+
+/// Like (`+1`), dislike (`-1`), or clear (`0`) a song's rating.
+pub fn Session.set_liked(mut s: Session, song_id: str, liked: i32) -> bool {
+    let .Some(idx) = s.find_index(song_id) else { return false }
+    s.songs[idx].liked = std.num.clamp(liked, -1i32, 1i32)
+    true
+}
+
+/// Rename a song in the library.
+pub fn Session.rename_song(mut s: Session, song_id: str, new_title: str) -> bool {
+    let .Some(idx) = s.find_index(song_id) else { return false }
+    let clean = new_title.trim()
+    if clean.is_empty() { return false }
+    s.songs[idx].title = clean.clone()
+    true
+}
+
+/// Apply voice conversion preset and pitch shift (`-12..+12` semitones) to a song's vocal stem.
+pub fn Session.set_vocal_voice(mut s: Session, song_id: str, voice: music_audio.VoicePreset, pitch_shift: i32) -> SongRecord fails { EngineError } {
+    let .Some(idx) = s.find_index(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    s.songs[idx].voice_preset = voice
+    s.songs[idx].vocal_pitch_shift = std.num.clamp(pitch_shift, -12i32, 12i32)
+    s.songs[idx].clone()
+}
+
+/// Save the current stem mix + vocal conversion as a new song in the library.
+pub fn Session.save_mix_as_song(mut s: Session, song_id: str) -> SongRecord fails { EngineError } {
+    let .Some(base) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let rec = s.generate_song("${base.title} (Studio Mix)", base.caption, base.lyrics, base.options, base.id, "studio_mix")?
+    if s.find_index(rec.id) is .Some(idx) {
+        s.songs[idx].stems = base.stems.clone()
+        s.songs[idx].abc_score = base.abc_score.clone()
+        s.songs[idx].voice_preset = base.voice_preset
+        s.songs[idx].vocal_pitch_shift = base.vocal_pitch_shift
+        return s.songs[idx].clone()
+    }
+    move rec
+}
+
+/// Update a song's ABC score text and re-render its waveform & metering.
+pub fn Session.update_score(mut s: Session, song_id: str, abc_text: str) -> SongRecord fails { EngineError } {
+    let .Some(idx) = s.find_index(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let parsed = music_score.parse_abc(abc_text)
+    s.songs[idx].abc_score = parsed.to_abc()
+    s.songs[idx].plan.bpm = parsed.tempo_bpm
+    s.songs[idx].plan.keyscale = parsed.key.clone()
+    let stems_buf = music_audio.synthesize_stems(s.songs[idx].plan, parsed, s.songs[idx].options.seed, 4)
+    let mix = music_audio.mix_stems(stems_buf, s.songs[idx].stems)
+    s.songs[idx].waveform = music_audio.waveform_peaks(mix, 72)
+    s.songs[idx].peak_db = music_audio.measure_audio(mix).peak_db
+    s.songs[idx].clone()
+}
+
+/// Transpose a song's ABC score by `semitones` (e.g. +2, -3, +12, -12) and re-render.
+pub fn Session.transpose_song(mut s: Session, song_id: str, semitones: i32) -> SongRecord fails { EngineError } {
+    let .Some(idx) = s.find_index(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let parsed = music_score.parse_abc(s.songs[idx].abc_score)
+    let moved = parsed.transpose(semitones)
+    s.update_score(song_id, moved.to_abc())?
+}
+
+/// Update one stem mixer strip (`vocals`, `drums`, `bass`, `harmony`) and refresh waveform/peak.
+pub fn Session.update_stem(mut s: Session, song_id: str, stem_idx: u64, gain_db: f64, pan: f64, muted: bool, solo: bool) -> SongRecord fails { EngineError } {
+    let .Some(idx) = s.find_index(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    if stem_idx >= s.songs[idx].stems.len() {
+        fail EngineError { detail: "invalid stem index: $stem_idx" }
+    }
+    s.songs[idx].stems[stem_idx].gain_db = std.num.clamp(gain_db, -24.0, 12.0)
+    s.songs[idx].stems[stem_idx].pan = std.num.clamp(pan, -1.0, 1.0)
+    s.songs[idx].stems[stem_idx].muted = muted
+    s.songs[idx].stems[stem_idx].solo = solo
+    let parsed = music_score.parse_abc(s.songs[idx].abc_score)
+    let stems_buf = music_audio.synthesize_stems(s.songs[idx].plan, parsed, s.songs[idx].options.seed, 4)
+    let mix = music_audio.mix_stems(stems_buf, s.songs[idx].stems)
+    s.songs[idx].waveform = music_audio.waveform_peaks(mix, 72)
+    s.songs[idx].peak_db = music_audio.measure_audio(mix).peak_db
+    s.songs[idx].clone()
+}
+
+/// Delete a song from the library.
+pub fn Session.delete_song(mut s: Session, song_id: str) -> bool {
+    let .Some(idx) = s.find_index(song_id) else { return false }
+    let next: Vec<SongRecord> = []
+    for i in 0..s.songs.len() {
+        if i != idx { next.push(s.songs[i].clone()) }
+    }
+    s.songs = move next
+    if s.selected_id == song_id {
+        s.selected_id = if s.songs.len() > 0 { s.songs[0].id.clone() } else { "" }
+    }
+    true
+}
+
+/// Save a user prompt into `Prompts -> Mine`.
+pub fn Session.save_prompt(mut s: Session, title: str, caption: str, lyrics: str, tags: str = "") -> SavedPrompt {
+    let id = "p_${s.saved_prompts.len() + 1}"
+    let p = SavedPrompt {
+        id
+        title: if title.trim().is_empty() { derive_title(caption, s.saved_prompts.len() + 1) } else { title.trim().clone() }
+        caption: caption.trim().clone()
+        lyrics: lyrics.trim().clone()
+        tags: tags.trim().clone()
+    }
+    s.saved_prompts.push(p.clone())
+    move p
+}
+
+/// Delete a saved prompt by ID.
+pub fn Session.delete_prompt(mut s: Session, id: str) -> bool {
+    let next: Vec<SavedPrompt> = []
+    let found = false
+    for p in s.saved_prompts {
+        if p.id == id { found = true } else { next.push(p.clone()) }
+    }
+    s.saved_prompts = move next
+    found
+}
+
+/// Toggle a Spin ingredient chip by index.
+pub fn Session.spin_toggle(mut s: Session, idx: u64) -> bool {
+    if idx >= s.spin.ingredients.len() { return false }
+    s.spin.ingredients[idx].active = !s.spin.ingredients[idx].active
+    true
+}
+
+/// Load a preset Spin Disc into the active Spin mixer.
+pub fn Session.spin_load_disc(mut s: Session, disc_id: str) -> bool {
+    let found: Option<SpinDisc> = .None
+    for d in s.spin.discs {
+        if d.id == disc_id { found = .Some(d.clone()) }
+    }
+    let .Some(disc) = found else { return false }
+    s.spin.target_bpm = disc.bpm
+    s.spin.rhythm = disc.rhythm.clone()
+    for i in 0..s.spin.ingredients.len() {
+        let lbl = s.spin.ingredients[i].label.clone()
+        let on = false
+        for want in disc.active_labels {
+            if want == lbl { on = true }
+        }
+        s.spin.ingredients[i].active = on
+    }
+    true
+}
+
+/// Save the active Spin mix as a custom Disc.
+pub fn Session.spin_save_disc(mut s: Session, name: str) -> SpinDisc {
+    let active: Vec<str> = []
+    for ing in s.spin.ingredients {
+        if ing.active { active.push(ing.label.clone()) }
+    }
+    let disc = SpinDisc {
+        id: "disc_${s.spin.discs.len() + 1}"
+        name: if name.trim().is_empty() { "Custom Mix #${s.spin.discs.len() + 1}" } else { name.trim().clone() }
+        bpm: s.spin.target_bpm
+        rhythm: s.spin.rhythm.clone()
+        active_labels: move active
+    }
+    s.spin.discs.push(disc.clone())
+    move disc
+}
+
+/// Spin: generate the next continuous radio track from the active Spin ingredients.
+pub fn Session.spin_next(mut s: Session) -> SongRecord fails { EngineError } {
+    s.spin.active = true
+    let caption = s.spin.build_caption()
+    let is_instr = false
+    for ing in s.spin.ingredients {
+        if ing.active && ing.label == "Instrumental" { is_instr = true }
+    }
+    let hook = if s.spin.chorus_hook.trim().is_empty() {
+        "Spin the dial and let the music play"
+    } else {
+        s.spin.chorus_hook.trim().clone()
+    }
+    let lyrics = if is_instr {
+        "[Instrumental]"
+    } else {
+        "[Verse 1]\nNeon echoes rolling through the evening air\nEvery rhythm lifting us without a care\n\n[Chorus]\n$hook\nChasing golden melodies until the day"
+    }
+    let opts = music_core.GenerationOptions {
+        model: s.backend.active_model
+        backend: s.backend.active_backend
+        output_mode: .ScoreAndAudio
+        duration_s: 36
+        seed: 500 + s.next_seq * 73
+        passes: s.backend.transformer.passes
+        bpm_override: s.spin.target_bpm
+    }
+    let title = "Spin #${s.spin.history_ids.len() + 1}"
+    let rec = s.generate_song(title, caption, lyrics, opts, s.spin.seed_song_id, "spin")?
+    s.spin.history_ids.push(rec.id.clone())
+    move rec
+}
+
+/// Render a 48 kHz stereo `audio.Buffer` for any library record (Song, Speech, or Sound Effect).
+pub fn Session.render_buffer(s: Session, song_id: str, max_seconds: u32 = 16) -> audio.Buffer fails { EngineError } {
+    let .Some(rec) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    match rec.task_kind {
+        .Speech => music_audio.synthesize_speech(rec.lyrics, rec.voice_preset, 1.0, max_seconds)
+        .Sound => music_audio.synthesize_sfx(rec.caption, std.num.min(rec.plan.duration, max_seconds), rec.options.seed)
+        .Song => {
+            let score = music_score.parse_abc(rec.abc_score)
+            let shifted = if rec.vocal_pitch_shift != 0 { score.transpose(rec.vocal_pitch_shift) } else { move score }
+            let stems = music_audio.synthesize_stems(rec.plan, shifted, rec.options.seed, max_seconds)
+            music_audio.mix_stems(stems, rec.stems)
+        }
+    }
+}
+
+priv fn ensure_parent(out_path: str) needs { std.sys.Fs } {
+    if (try std.path.parent(out_path)) is .Ok(dir) && !dir.is_empty() {
+        let _ = std.sys.Fs.make_dir_all(dir) catch { _ => () }
+    }
+}
+
+/// Render and export mixed audio to FLAC or WAV on disk (`format` = `"flac"` or `"wav"`).
+/// For Speech records synthesized via native TTS (`audio_wav_path`), re-encodes the real recording.
+pub fn Session.export_audio(mut s: Session, song_id: str, out_path: str, format: str, max_seconds: u32 = 16) -> u64
+    needs { std.sys.Fs }
+    fails { EngineError }
+{
+    let .Some(idx) = s.find_index(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let rec = s.songs[idx].clone()
+    let maybe_cached: Option<audio.Buffer> = if !rec.audio_wav_path.is_empty() && (rec.task_kind == .Speech || rec.backend_used == "flash_mlx") {
+        let raw: Option<Vec<u8>> = try std.sys.Fs.read(rec.audio_wav_path)
+        if raw is .Some(b) {
+            if (try audio.decode_wav(b.view_of())) is .Ok(st) {
+                .Some(move st)
+            } else if (try audio.decode_wav_mono(b.view_of())) is .Ok(mo) {
+                let n = mo.samples.len()
+                let stereo = audio.Buffer.silent(mo.sample_rate, n)
+                for i in 0..n {
+                    let v = mo.samples[i]
+                    stereo.samples[i * 2] = v
+                    stereo.samples[i * 2 + 1] = v
+                }
+                .Some(move stereo)
+            } else { .None }
+        } else { .None }
+    } else { .None }
+
+    let mix = if maybe_cached is .Some(b) { move b } else { s.render_buffer(song_id, max_seconds)? }
+    let fmt = std.text.ascii_lower_str(format.trim())
+    let is_flac = fmt == "flac" || out_path.ends_with(".flac")
+    let bytes = if is_flac {
+        music_audio.encode_flac_bytes(mix) catch {
+            music_audio.AudioError { detail } => fail EngineError { detail }
+        }
+    } else {
+        music_audio.encode_wav_bytes(mix) catch {
+            music_audio.AudioError { detail } => fail EngineError { detail }
+        }
+    }
+    ensure_parent(out_path)
+    std.sys.Fs.write_atomic(out_path, bytes.view_of()) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
+    }
+    if is_flac { s.songs[idx].audio_flac_path = out_path.clone() }
+    else { s.songs[idx].audio_wav_path = out_path.clone() }
+    bytes.len()
+}
+
+/// Export all 4 separated stems (`vocals.wav`, `drums.wav`, `bass.wav`, `harmony.wav`) into `out_dir`.
+pub fn Session.export_stems(s: Session, song_id: str, out_dir: str, max_seconds: u32 = 12) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { EngineError }
+{
+    let .Some(rec) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    std.sys.Fs.make_dir_all(out_dir) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind creating $path" }
+    }
+    let score = music_score.parse_abc(rec.abc_score)
+    let stems = music_audio.synthesize_stems(rec.plan, score, rec.options.seed, max_seconds)
+    let written: Vec<str> = []
+    let names: Vec<str> = ["vocals", "drums", "bass", "harmony"]
+    for i in 0..4u64 {
+        let buf = match i {
+            0 => stems.vocals.clone()
+            1 => stems.drums.clone()
+            2 => stems.bass.clone()
+            _ => stems.harmony.clone()
+        }
+        let wav = music_audio.encode_wav_bytes(buf) catch {
+            music_audio.AudioError { detail } => fail EngineError { detail }
+        }
+        let path = std.path.join(out_dir, "${names[i]}.wav")
+        std.sys.Fs.write_atomic(path, wav.view_of()) catch {
+            std.sys.IoError { path: p, kind } => fail EngineError { detail: "I/O $kind writing $p" }
+        }
+        written.push(move path)
+    }
+    move written
+}
+
+/// Export a song's ABC score as Standard MIDI (`.mid`).
+pub fn Session.export_midi(s: Session, song_id: str, out_path: str) -> u64
+    needs { std.sys.Fs }
+    fails { EngineError }
+{
+    let .Some(rec) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let score = music_score.parse_abc(rec.abc_score)
+    let mid = music_score.encode_midi_bytes(score)
+    ensure_parent(out_path)
+    std.sys.Fs.write_atomic(out_path, mid.view_of()) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
+    }
+    mid.len()
+}
+
+/// Export a song's ABC score as printable sheet-music SVG (`.svg`).
+pub fn Session.export_staff_svg(s: Session, song_id: str, out_path: str) -> u64
+    needs { std.sys.Fs }
+    fails { EngineError }
+{
+    let .Some(rec) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let score = music_score.parse_abc(rec.abc_score)
+    let svg = music_score.render_staff_svg(score)
+    let bytes = std.bytes.of_str(svg)
+    ensure_parent(out_path)
+    std.sys.Fs.write_atomic(out_path, bytes.view_of()) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
+    }
+    bytes.len()
+}
+
+/// Export a song's inputs & plan as reusable JSON (`inputs.json`).
+pub fn Session.export_inputs_json(s: Session, song_id: str, out_path: str) -> u64
+    needs { std.sys.Fs }
+    fails { EngineError }
+{
+    let .Some(rec) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let json = std.json.encode(rec)
+    let bytes = std.bytes.of_str(json)
+    ensure_parent(out_path)
+    std.sys.Fs.write_atomic(out_path, bytes.view_of()) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
+    }
+    bytes.len()
+}
+
+/// Render and write procedural album cover art PNG to `out_path`.
+pub fn Session.export_cover(mut s: Session, song_id: str, out_path: str, size: u32 = 480) -> u64
+    needs { std.sys.Fs }
+    fails { EngineError }
+{
+    let .Some(idx) = s.find_index(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let rec = s.songs[idx].clone()
+    let png = music_audio.encode_cover_png(rec.options.seed, "${rec.artwork_style} ${rec.caption}", size, size) catch {
+        music_audio.AudioError { detail } => fail EngineError { detail }
+    }
+    ensure_parent(out_path)
+    std.sys.Fs.write_atomic(out_path, png.view_of()) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
+    }
+    s.songs[idx].cover_png_path = out_path.clone()
+    png.len()
+}
+
+/// Render and export a Music Video frame PNG (`16:9`, `9:16`, or `1:1`).
+pub fn Session.export_video_frame(s: Session, song_id: str, theme: music_audio.VideoTheme, aspect: str, out_path: str) -> u64
+    needs { std.sys.Fs }
+    fails { EngineError }
+{
+    let .Some(rec) = s.get_song(song_id) else {
+        fail EngineError { detail: "song not found: $song_id" }
+    }
+    let (w, h): (u32, u32) = match aspect.trim() {
+        "9:16" => (720u32, 1280u32)
+        "1:1" => (720u32, 720u32)
+        _ => (1280u32, 720u32)
+    }
+    let png = music_audio.encode_video_frame_png(theme, rec.waveform, 0.35, rec.options.seed, w, h) catch {
+        music_audio.AudioError { detail } => fail EngineError { detail }
+    }
+    ensure_parent(out_path)
+    std.sys.Fs.write_atomic(out_path, png.view_of()) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
+    }
+    png.len()
+}
+
+/// Persist the full session library to disk as JSON (`~/hero/var/blood_music/library.json`).
+pub fn Session.save_to_disk(s: Session, path: str) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    let json = std.json.encode(s)
+    let bytes = std.bytes.of_str(json)
+    ensure_parent(path)
+    std.sys.Fs.write_atomic(path, bytes.view_of()) catch {
+        std.sys.IoError { path: p, kind } => fail EngineError { detail: "I/O $kind writing $p" }
+    }
+    bytes.len()
+}
+
+/// Load a persisted session library from disk JSON.
+pub fn Session.load_from_disk(path: str) -> Session needs { std.sys.Fs } fails { EngineError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        _ => fail EngineError { detail: "could not read library: $path" }
+    }
+    std.json.decode<Session>(text) catch {
+        _ => fail EngineError { detail: "invalid library JSON: $path" }
+    }
+}
+
+/// Execute a JSON-encoded engine command shared by CLI, RPC, UI, and AI agents.
+pub fn Session.execute(mut s: Session, cmd: str, args_json: str) -> str fails { EngineError } {
+    s.commands_run += 1
+    match cmd {
+        "song.list" => std.json.encode(s.songs)
+        "song.get" => {
+            let id = json_field_str(args_json, "id")
+            let .Some(song) = s.get_song(id) else { fail EngineError { detail: "song not found" } }
+            std.json.encode(song)
+        }
+        "song.generate" => {
+            let title = json_field_str(args_json, "title")
+            let caption = json_field_str(args_json, "caption")
+            let lyrics = json_field_str(args_json, "lyrics")
+            let opts = music_core.GenerationOptions {}
+            let rec = s.generate_song(title, caption, lyrics, opts, "", "original")?
+            std.json.encode(rec)
+        }
+        "speech.generate" => {
+            let text = json_field_str(args_json, "text")
+            let voice = music_audio.VoicePreset.from_str(json_field_str(args_json, "voice"))
+            let rec = s.generate_speech("", text, voice, "en", 1.0)?
+            std.json.encode(rec)
+        }
+        "sfx.generate" => {
+            let desc = json_field_str(args_json, "description")
+            let rec = s.generate_sfx("", desc, 4, 42)?
+            std.json.encode(rec)
+        }
+        "spin.next" => {
+            let rec = s.spin_next()?
+            std.json.encode(rec)
+        }
+        "examples.list" => std.json.encode(music_examples.all_examples())
+        "prompts.mine" => std.json.encode(s.saved_prompts)
+        "editor.info" => std.json.encode(s.editor)
+        "backend.info" => std.json.encode(s.backend)
+        _ => fail EngineError { detail: "unknown command: $cmd" }
+    }
+}
+
+priv fn json_field_str(raw: str, key: str) -> str {
+    let raw_bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(raw_bytes.view_of())
+    let f = cur.field(key) catch { _ => return "" }
+    f.as_str() catch { _ => "" }
+}

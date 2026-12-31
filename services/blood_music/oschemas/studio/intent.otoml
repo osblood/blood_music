@@ -1,0 +1,12 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_music"
+domain  = "studio"
+summary = "Edit ABC scores, transpose melodies, mix vocals/drums/bass/harmony stems, and separate stem WAVs."
+keywords = ["studio", "abc", "score", "transpose", "stems", "mixer", "separate"]
+purposes = [
+  "edit and update ABC musical scores",
+  "transpose melodies and shift vocal octaves",
+  "mix vocals, drums, bass, and harmony stems and separate stem WAV files",
+]

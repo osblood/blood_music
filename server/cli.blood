@@ -1,0 +1,425 @@
+/// Headless CLI for `hmusic` — mirrors ACE Music V1 Flash CLI workflows (`run`, `plan`, `examples`,
+/// `list`, `show`, `retake`, `remix`, `cover`, `export`, `separate`, `picture`, `spin`, `profile`).
+namespace music_server
+
+pub const CLI_HELP: str = """
+Commands:
+  run <description> [--example ID] [--lyrics TEXT] [--lyrics-file FILE] [--duration S]
+                    [--bpm N] [--key KEY] [--seed N] [--passes 1|2|3] [--abc] [-o FILE]
+  plan <description> [--lyrics TEXT] [--duration S] [--bpm N] [--key KEY] [-o plan.yaml]
+  speech <text> [--voice soprano|baritone|alto|choir|vocoder] [-o speech.flac|wav]
+  sfx <description> [--duration S] [--seed N] [-o sfx.flac|wav]
+  examples [--language LANG] [--family FAMILY] [--query TEXT] [--json]
+  list [--json]
+  show <song_id> [--json]
+  retake <song_id> [--at S] [-o FILE]
+  replace <song_id> [--from S] [--to S] [-o FILE]
+  remix <song_id> <style> [--bpm N] [-o FILE]
+  cover <song_id> <description> [-o FILE]
+  export <song_id> -o <out.flac|out.wav>
+  separate <song_id> -o <stems_dir>
+  midi <song_id> -o <score.mid>
+  svg <song_id> -o <staff.svg>
+  picture <song_id> -o <cover.png>
+  video <song_id> [--theme spectrum|vinyl|cinema|pulse|aurora|vhs] [--aspect 16:9|9:16|1:1] -o <frame.png>
+  spin [--disc tokyo|harbor|sunset|cabin|cinema] [-o <out.flac>]
+  exec <cmd> [json_args]
+  profile
+"""
+
+priv fn flag_val(args: Vec<str>, short_f: str, long_f: str) -> Option<str> {
+    for i in 0..args.len() {
+        if ((!short_f.is_empty() && args[i] == short_f) || (!long_f.is_empty() && args[i] == long_f)) && i + 1 < args.len() {
+            return .Some(args[i + 1].clone())
+        }
+    }
+    .None
+}
+
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+priv fn first_positional(args: Vec<str>) -> str {
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a.starts_with("-") {
+            if a == "-o" || a == "--out" || a == "--example" || a == "--lyrics" || a == "--lyrics-file" || a == "--duration" || a == "--bpm" || a == "--key" || a == "--seed" || a == "--passes" || a == "--language" || a == "--family" || a == "--query" {
+                i += 2
+            } else {
+                i += 1
+            }
+        } else {
+            return a.clone()
+        }
+    }
+    ""
+}
+
+priv fn parse_u32_opt(v: Option<str>, fb: u32) -> u32 {
+    let .Some(s) = v else { return fb }
+    let parsed: Option<u64> = try std.num.parse_u64(s)
+    if parsed is .Some(n) { n.to_u32() } else { fb }
+}
+
+priv fn parse_u64_opt(v: Option<str>, fb: u64) -> u64 {
+    let .Some(s) = v else { return fb }
+    let parsed: Option<u64> = try std.num.parse_u64(s)
+    parsed ?? fb
+}
+
+priv fn print_line(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$s\n") catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("hmusic: stdout write failed ($kind)")
+    }
+}
+
+/// Dispatch `hmusic` CLI subcommands; returns `.None` if args should fall through to Hero service flags.
+pub fn try_cli(args: Vec<str>) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    if args.len() == 0 { return .None }
+    let cmd = args[0]
+    match cmd {
+        "examples" => {
+            let q = flag_val(args, "-q", "--query") ?? ""
+            let lang = flag_val(args, "-l", "--language") ?? ""
+            let fam = flag_val(args, "-f", "--family") ?? ""
+            let rows = music_examples.filter_examples(q, lang, fam)
+            if has_flag(args, "--json") {
+                print_line(std.json.encode(rows))
+            } else {
+                for ex in rows {
+                    print_line("${ex.id}  [${ex.language}]  ${ex.family} / ${ex.style}  (${ex.bpm} BPM, ${ex.keyscale}) — ${ex.title}")
+                }
+            }
+            .Some(0u8)
+        }
+        "list" => {
+            let s = music_engine.Session.demo()
+            if has_flag(args, "--json") {
+                print_line(std.json.encode(s.songs))
+            } else {
+                for r in s.songs {
+                    print_line("${r.id}  ${r.title}  (${r.plan.bpm} BPM, ${r.plan.keyscale}, ${r.plan.duration}s)  [${r.origin}]")
+                }
+            }
+            .Some(0u8)
+        }
+        "show" => {
+            let id = first_positional(args)
+            let s = music_engine.Session.demo()
+            let .Some(r) = s.get_song(id) else {
+                std.sys.Stdio.eprintln("hmusic: song not found: $id")
+                return .Some(1u8)
+            }
+            if has_flag(args, "--json") {
+                print_line(std.json.encode(r))
+            } else {
+                print_line("Title: ${r.title} (${r.id})")
+                print_line("Plan:\n${r.plan.to_yaml()}")
+                print_line("ABC Score:\n${r.abc_score}")
+            }
+            .Some(0u8)
+        }
+        "plan" => {
+            let caption = first_positional(args)
+            let lyrics = flag_val(args, "", "--lyrics") ?? ""
+            let opts = music_core.GenerationOptions {
+                duration_s: parse_u32_opt(flag_val(args, "", "--duration"), 36)
+                bpm_override: parse_u32_opt(flag_val(args, "", "--bpm"), 0)
+                key_override: flag_val(args, "", "--key") ?? ""
+                language_override: flag_val(args, "", "--language") ?? ""
+            }
+            let s = music_engine.Session.new()
+            let plan = s.preview_plan(caption, lyrics, opts) catch {
+                music_engine.EngineError { detail } => {
+                    std.sys.Stdio.eprintln("hmusic plan: $detail")
+                    return .Some(1u8)
+                }
+            }
+            let yaml = plan.to_yaml()
+            if flag_val(args, "-o", "--out") is .Some(out_path) {
+                let yb = std.bytes.of_str(yaml)
+                std.sys.Fs.write_atomic(out_path, yb.view_of()) catch {
+                    std.sys.IoError { path, kind } => {
+                        std.sys.Stdio.eprintln("hmusic plan: I/O $kind writing $path")
+                        return .Some(1u8)
+                    }
+                }
+                print_line("Wrote plan to $out_path")
+            } else {
+                print_line(yaml)
+            }
+            .Some(0u8)
+        }
+        "run" => {
+            let title = ""
+            let caption = first_positional(args)
+            let lyrics = flag_val(args, "", "--lyrics") ?? ""
+            if flag_val(args, "", "--lyrics-file") is .Some(lf) {
+                lyrics = std.sys.Fs.read_text(lf) catch {
+                    _ => {
+                        std.sys.Stdio.eprintln("hmusic run: could not read lyrics file $lf")
+                        return .Some(1u8)
+                    }
+                }
+            }
+            let bpm = parse_u32_opt(flag_val(args, "", "--bpm"), 0)
+            let key = flag_val(args, "", "--key") ?? ""
+            if flag_val(args, "", "--example") is .Some(ex_id) {
+                let .Some(ex) = music_examples.find_example(ex_id) else {
+                    std.sys.Stdio.eprintln("hmusic run: unknown example $ex_id")
+                    return .Some(1u8)
+                }
+                title = ex.title
+                if caption.is_empty() { caption = ex.caption }
+                if lyrics.is_empty() { lyrics = ex.lyrics }
+                if bpm == 0 { bpm = ex.bpm }
+                if key.is_empty() { key = ex.keyscale }
+            }
+            let opts = music_core.GenerationOptions {
+                duration_s: parse_u32_opt(flag_val(args, "", "--duration"), 36)
+                seed: parse_u64_opt(flag_val(args, "", "--seed"), 42)
+                passes: parse_u32_opt(flag_val(args, "", "--passes"), 2)
+                output_mode: if has_flag(args, "--abc") { .ScoreAndAudio } else { .Audio }
+                bpm_override: bpm
+                key_override: key
+            }
+            let s = music_engine.Session.new()
+            let mlx = music_engine.mlx_probe(music_engine.MLX_DEFAULT_URL)
+            if mlx.readiness == "ready" && !has_flag(args, "--synth") {
+                print_line("Using Apple MLX ACE Music V1 Flash (${mlx.flash_precision})...")
+                let rid = music_engine.mlx_submit_song(music_engine.MLX_DEFAULT_URL, caption, lyrics, opts) catch {
+                    music_engine.EngineError { detail } => {
+                        std.sys.Stdio.eprintln("hmusic run (mlx): $detail")
+                        return .Some(1u8)
+                    }
+                }
+                let seq: u64 = 0
+                let done_status = "running"
+                let loops: u64 = 0
+                while loops < 600 {
+                    loops += 1
+                    let upd = music_engine.mlx_poll_events(music_engine.MLX_DEFAULT_URL, rid, seq)
+                    if upd.ok {
+                        seq = upd.last_seq
+                        done_status = upd.status.clone()
+                        if upd.status == "complete" || upd.status == "stopped" || upd.status == "failed" { break }
+                    }
+                    std.sys.Clock.sleep(std.time.millis(500))
+                }
+                if done_status == "failed" {
+                    std.sys.Stdio.eprintln("hmusic run (mlx): generation failed")
+                    return .Some(1u8)
+                }
+                let out_path = flag_val(args, "-o", "--out") ?? "song.flac"
+                let fmt = if out_path.ends_with(".wav") { "wav" } else { "flac" }
+                let n = music_engine.mlx_download_audio(music_engine.MLX_DEFAULT_URL, rid, fmt, out_path) catch {
+                    music_engine.EngineError { detail } => {
+                        std.sys.Stdio.eprintln("hmusic run (mlx): $detail")
+                        return .Some(1u8)
+                    }
+                }
+                print_line("Generated AI song via Apple MLX ($rid) -> $out_path ($n bytes)")
+                return .Some(0u8)
+            }
+            let rec = s.generate_song(title, caption, lyrics, opts, "", "original") catch {
+                music_engine.EngineError { detail } => {
+                    std.sys.Stdio.eprintln("hmusic run: $detail")
+                    return .Some(1u8)
+                }
+            }
+            if flag_val(args, "-o", "--out") is .Some(out_path) {
+                let fmt = if out_path.ends_with(".wav") { "wav" } else { "flac" }
+                let n = s.export_audio(rec.id, out_path, fmt, std.num.min(rec.plan.duration, 16u32)) catch {
+                    music_engine.EngineError { detail } => {
+                        std.sys.Stdio.eprintln("hmusic run: $detail")
+                        return .Some(1u8)
+                    }
+                }
+                if has_flag(args, "--json") {
+                    print_line(std.json.encode(rec))
+                } else {
+                    print_line("Generated '${rec.title}' (${rec.plan.bpm} BPM, ${rec.plan.keyscale}) -> $out_path ($n bytes)")
+                }
+            } else if has_flag(args, "--json") {
+                print_line(std.json.encode(rec))
+            } else {
+                print_line("Generated '${rec.title}' (${rec.plan.bpm} BPM, ${rec.plan.keyscale}, ${rec.plan.duration}s)")
+                print_line(rec.plan.to_yaml())
+            }
+            .Some(0u8)
+        }
+        "export" => {
+            let id = first_positional(args)
+            let .Some(out_path) = flag_val(args, "-o", "--out") else {
+                std.sys.Stdio.eprintln("hmusic export: -o <file.flac|file.wav> is required")
+                return .Some(2u8)
+            }
+            let s = music_engine.Session.demo()
+            let fmt = if out_path.ends_with(".wav") { "wav" } else { "flac" }
+            let n = s.export_audio(id, out_path, fmt, 12) catch {
+                music_engine.EngineError { detail } => {
+                    std.sys.Stdio.eprintln("hmusic export: $detail")
+                    return .Some(1u8)
+                }
+            }
+            print_line("Exported $id -> $out_path ($n bytes)")
+            .Some(0u8)
+        }
+        "separate" => {
+            let id = first_positional(args)
+            let out_dir = flag_val(args, "-o", "--out") ?? "stems"
+            let s = music_engine.Session.demo()
+            let files = s.export_stems(id, out_dir, 8) catch {
+                music_engine.EngineError { detail } => {
+                    std.sys.Stdio.eprintln("hmusic separate: $detail")
+                    return .Some(1u8)
+                }
+            }
+            for f in files { print_line("Wrote stem: $f") }
+            .Some(0u8)
+        }
+        "picture" => {
+            let id = first_positional(args)
+            let out_path = flag_val(args, "-o", "--out") ?? "cover.png"
+            let s = music_engine.Session.demo()
+            let n = s.export_cover(id, out_path, 480) catch {
+                music_engine.EngineError { detail } => {
+                    std.sys.Stdio.eprintln("hmusic picture: $detail")
+                    return .Some(1u8)
+                }
+            }
+            print_line("Wrote album cover $out_path ($n bytes)")
+            .Some(0u8)
+        }
+        "speech" => {
+            let text = first_positional(args)
+            let vp = music_audio.VoicePreset.from_str(flag_val(args, "", "--voice") ?? "female_soprano")
+            let lang = flag_val(args, "", "--language") ?? "en"
+            let s = music_engine.Session.new()
+            let caps = music_engine.detect_host_media()
+            let rec = s.generate_speech_live("", text, vp, lang, 1.0, caps.exports_dir) catch {
+                music_engine.EngineError { detail } => { std.sys.Stdio.eprintln("hmusic speech: $detail"); return .Some(1u8) }
+            }
+            if flag_val(args, "-o", "--out") is .Some(out_path) {
+                let fmt = if out_path.ends_with(".wav") { "wav" } else { "flac" }
+                let n = s.export_audio(rec.id, out_path, fmt, 16) catch {
+                    music_engine.EngineError { detail } => { std.sys.Stdio.eprintln("hmusic speech: $detail"); return .Some(1u8) }
+                }
+                print_line("Generated speech (${vp.label()}, ${rec.backend_used}) -> $out_path ($n bytes)")
+            } else {
+                print_line("Generated speech '${rec.title}' (${rec.plan.duration}s, ${rec.backend_used})")
+            }
+            .Some(0u8)
+        }
+        "sfx" => {
+            let desc = first_positional(args)
+            let dur = parse_u32_opt(flag_val(args, "", "--duration"), 4)
+            let seed = parse_u64_opt(flag_val(args, "", "--seed"), 42)
+            let s = music_engine.Session.new()
+            let rec = s.generate_sfx("", desc, dur, seed) catch {
+                music_engine.EngineError { detail } => { std.sys.Stdio.eprintln("hmusic sfx: $detail"); return .Some(1u8) }
+            }
+            if flag_val(args, "-o", "--out") is .Some(out_path) {
+                let fmt = if out_path.ends_with(".wav") { "wav" } else { "flac" }
+                let n = s.export_audio(rec.id, out_path, fmt, dur) catch {
+                    music_engine.EngineError { detail } => { std.sys.Stdio.eprintln("hmusic sfx: $detail"); return .Some(1u8) }
+                }
+                print_line("Generated SFX '${rec.title}' -> $out_path ($n bytes)")
+            } else {
+                print_line("Generated SFX '${rec.title}' (${rec.plan.duration}s)")
+            }
+            .Some(0u8)
+        }
+        "midi" => {
+            let id = first_positional(args)
+            let out_path = flag_val(args, "-o", "--out") ?? "score.mid"
+            let s = music_engine.Session.demo()
+            let n = s.export_midi(id, out_path) catch {
+                music_engine.EngineError { detail } => { std.sys.Stdio.eprintln("hmusic midi: $detail"); return .Some(1u8) }
+            }
+            print_line("Wrote Standard MIDI -> $out_path ($n bytes)")
+            .Some(0u8)
+        }
+        "svg" => {
+            let id = first_positional(args)
+            let out_path = flag_val(args, "-o", "--out") ?? "staff.svg"
+            let s = music_engine.Session.demo()
+            let n = s.export_staff_svg(id, out_path) catch {
+                music_engine.EngineError { detail } => { std.sys.Stdio.eprintln("hmusic svg: $detail"); return .Some(1u8) }
+            }
+            print_line("Wrote sheet music SVG -> $out_path ($n bytes)")
+            .Some(0u8)
+        }
+        "video" => {
+            let id = first_positional(args)
+            let vt = music_audio.VideoTheme.from_str(flag_val(args, "", "--theme") ?? "spectrum_horizon")
+            let aspect = flag_val(args, "", "--aspect") ?? "16:9"
+            let out_path = flag_val(args, "-o", "--out") ?? "video_frame.png"
+            let s = music_engine.Session.demo()
+            let n = s.export_video_frame(id, vt, aspect, out_path) catch {
+                music_engine.EngineError { detail } => { std.sys.Stdio.eprintln("hmusic video: $detail"); return .Some(1u8) }
+            }
+            print_line("Wrote ${vt.label()} ($aspect) frame -> $out_path ($n bytes)")
+            .Some(0u8)
+        }
+        "exec" => {
+            let sub = first_positional(args)
+            let payload = if args.len() >= 3 { args[2].clone() } else { "{}" }
+            let s = music_engine.Session.demo()
+            let res = s.execute(sub, payload) catch {
+                music_engine.EngineError { detail } => { std.sys.Stdio.eprintln("hmusic exec: $detail"); return .Some(1u8) }
+            }
+            print_line(res)
+            .Some(0u8)
+        }
+        "spin" => {
+            let s = music_engine.Session.demo()
+            if flag_val(args, "", "--disc") is .Some(disc) {
+                let _ = s.spin_load_disc(disc)
+            }
+            let rec = s.spin_next() catch {
+                music_engine.EngineError { detail } => {
+                    std.sys.Stdio.eprintln("hmusic spin: $detail")
+                    return .Some(1u8)
+                }
+            }
+            print_line("Spin track: ${rec.title} (${rec.plan.bpm} BPM, ${rec.plan.keyscale}) — ${rec.caption}")
+            if flag_val(args, "-o", "--out") is .Some(out_path) {
+                let fmt = if out_path.ends_with(".wav") { "wav" } else { "flac" }
+                let n = s.export_audio(rec.id, out_path, fmt, 10) catch {
+                    music_engine.EngineError { detail } => {
+                        std.sys.Stdio.eprintln("hmusic spin: $detail")
+                        return .Some(1u8)
+                    }
+                }
+                print_line("Saved -> $out_path ($n bytes)")
+            }
+            .Some(0u8)
+        }
+        "profile" => {
+            let t0 = std.sys.Clock.now()
+            let s = music_engine.Session.new()
+            let opts = music_core.GenerationOptions { duration_s: 8, seed: 7 }
+            let rec = s.generate_song("Bench", "Warm jazz piano, 120 BPM", "", opts, "", "original") catch {
+                music_engine.EngineError { detail } => {
+                    std.sys.Stdio.eprintln("hmusic profile: $detail")
+                    return .Some(1u8)
+                }
+            }
+            let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000
+            let tf = music_core.LoopedTransformerConfig {}
+            print_line("Blood Music Profile — ACE Music V1 Flash Architecture")
+            print_line("  Backend:          ${rec.backend_used} (48 kHz stereo multi-stem)")
+            print_line("  Looped LM depth:  ${tf.physical_layers()} physical -> ${tf.effective_layers()} effective layers (${tf.passes} passes)")
+            print_line("  Stream windows:   ${music_core.STREAM_WINDOW_FRAMES} frames (30.72 s), hop ${music_core.STREAM_HOP_FRAMES}, overlap ${music_core.STREAM_OVERLAP_FRAMES}")
+            print_line("  4s stem+mix bench: ${elapsed_ms} ms")
+            .Some(0u8)
+        }
+        _ => .None
+    }
+}

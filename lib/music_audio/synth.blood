@@ -1,0 +1,308 @@
+/// 48 kHz stereo multi-stem synthesizer, stem mixer, metering, waveform peaks, and WAV/FLAC encoders.
+namespace music_audio
+
+pub struct AudioError {
+    pub detail: str
+}
+
+/// The four studio stems matching ACE Music Studio separation.
+@derive(Copy, Eq, std.Json)
+pub enum StemKind {
+    Vocals
+    Drums
+    Bass
+    Harmony
+}
+
+pub fn StemKind.as_str(k: StemKind) -> str {
+    match k {
+        .Vocals => "vocals"
+        .Drums => "drums"
+        .Bass => "bass"
+        .Harmony => "harmony"
+    }
+}
+
+pub fn StemKind.label(k: StemKind) -> str {
+    match k {
+        .Vocals => "Vocals"
+        .Drums => "Drums"
+        .Bass => "Bass"
+        .Harmony => "Other / Harmony"
+    }
+}
+
+/// Per-stem mixer channel strip state.
+@derive(std.Json)
+pub struct StemTrack {
+    pub kind: StemKind
+    pub name: str
+    pub gain_db: f64 = 0.0
+    pub pan: f64 = 0.0
+    pub muted: bool = false
+    pub solo: bool = false
+}
+
+pub fn default_stem_tracks() -> Vec<StemTrack> {
+    [
+        StemTrack { kind: .Vocals, name: "Vocals", gain_db: 0.0, pan: 0.0 }
+        StemTrack { kind: .Drums, name: "Drums", gain_db: -1.5, pan: 0.0 }
+        StemTrack { kind: .Bass, name: "Bass", gain_db: -2.0, pan: -0.05 }
+        StemTrack { kind: .Harmony, name: "Harmony", gain_db: -3.0, pan: 0.1 }
+    ]
+}
+
+/// Separated 48 kHz stereo stem buffers.
+pub struct StemSet {
+    pub vocals: audio.Buffer
+    pub drums: audio.Buffer
+    pub bass: audio.Buffer
+    pub harmony: audio.Buffer
+}
+
+/// Stereo peak & RMS metering readout.
+@derive(Copy, std.Json)
+pub struct AudioMeters {
+    pub peak_l: f32 = 0.0
+    pub peak_r: f32 = 0.0
+    pub rms_l: f32 = 0.0
+    pub rms_r: f32 = 0.0
+    pub peak_db: f32 = -60.0
+}
+
+priv fn soft_clip(x: f32) -> f32 {
+    if x > 1.5 { return 0.98 }
+    if x < -1.5 { return -0.98 }
+    let x2 = x * x
+    x * (27.0 + x2) / (27.0 + 9.0 * x2)
+}
+
+/// Synthesize 48 kHz stereo Vocals, Drums, Bass, and Harmony stems from a `SongPlan` and `AbcScore`.
+/// `max_seconds` caps render duration (0 = use `plan.duration`, clamped to 60 s for interactive renders).
+@overflow(wrap)
+pub fn synthesize_stems(plan: music_core.SongPlan, score: music_score.AbcScore, seed: u64, max_seconds: u32 = 12) -> StemSet {
+    let sr = music_core.AUDIO_SAMPLE_RATE
+    let dur_s = if max_seconds > 0 { std.num.min(plan.duration, max_seconds) } else { std.num.min(plan.duration, 60u32) }
+    let dur_clamped = std.num.max(1u32, dur_s)
+    let frames = dur_clamped.to_u64() * sr.to_u64()
+
+    let vocals = audio.Buffer.silent(sr, frames)
+    let drums = audio.Buffer.silent(sr, frames)
+    let bass = audio.Buffer.silent(sr, frames)
+    let harmony = audio.Buffer.silent(sr, frames)
+
+    let bpm = std.num.clamp(plan.bpm, 40u32, 240u32).to_f64()
+    let sec_per_beat = 60.0 / bpm
+    let two_pi = 6.283185307179586
+    let (root_pc, is_minor) = music_score.parse_key_root(plan.keyscale)
+    let bpb: u64 = if plan.timesignature == "3" { 3 } else if plan.timesignature == "6" { 6 } else { 4 }
+
+    // 1. Render Vocals / Lead Melody from AbcScore notes.
+    let note_count = score.notes.len()
+    for ni in 0..note_count {
+        let ev = score.notes[ni].clone()
+        if ev.is_rest || ev.midi_pitch < 0 { continue }
+        let t0 = ev.start_beat * sec_per_beat
+        let t1 = (ev.start_beat + ev.duration_beats) * sec_per_beat
+        let f0 = std.num.min(frames, (t0 * sr.to_f64()).to_u64())
+        let f1 = std.num.min(frames, (t1 * sr.to_f64()).to_u64())
+        if f1 <= f0 { continue }
+        let freq = music_score.midi_to_hz(ev.midi_pitch)
+        let len_f = (f1 - f0).to_f64()
+        let amp = ev.velocity.to_f64() * 0.24
+        for f in f0..f1 {
+            let local_f = (f - f0).to_f64()
+            let t = local_f / sr.to_f64()
+            let u = local_f / len_f
+            // Smooth vocal ADSR envelope + gentle 5.5 Hz vibrato
+            let env = if u < 0.08 { u / 0.08 } else if u > 0.82 { (1.0 - u) / 0.18 } else { 1.0 }
+            let vib = 1.0 + 0.004 * std.f64.sin(two_pi * 5.5 * t)
+            let ph = two_pi * freq * vib * t
+            let sig = (std.f64.sin(ph) * 0.65 + std.f64.sin(ph * 2.0) * 0.24 + std.f64.sin(ph * 3.0) * 0.11) * env * amp
+            let idx = f * 2
+            vocals.samples[idx] += sig.to_f32()
+            vocals.samples[idx + 1] += (sig * 0.96).to_f32()
+        }
+    }
+
+    // 2. Render Drums (kick on beat 0, snare on beat 2, hi-hat on 8th notes) + Bass + Harmony chords.
+    let beat_frames = std.num.max(1u64, (sec_per_beat * sr.to_f64()).to_u64())
+    let half_beat = std.num.max(1u64, beat_frames / 2)
+    let chord_roots: Vec<i32> = if is_minor {
+        [root_pc, (root_pc + 8) % 12, (root_pc + 3) % 12, (root_pc + 10) % 12]
+    } else {
+        [root_pc, (root_pc + 9) % 12, (root_pc + 5) % 12, (root_pc + 7) % 12]
+    }
+    let chord_is_min: Vec<bool> = if is_minor {
+        [true, false, false, false]
+    } else {
+        [false, true, false, false]
+    }
+
+    let noise_rng = seed ^ 0xA5A5A5A512345678u64
+    for f in 0..frames {
+        let beat_idx = f / beat_frames
+        let in_beat = f % beat_frames
+        let in_half = f % half_beat
+        let step_in_bar = beat_idx % bpb
+        let bar_idx = (beat_idx / bpb) % 4
+        let t_beat = in_beat.to_f64() / sr.to_f64()
+        let t_half = in_half.to_f64() / sr.to_f64()
+        let t_abs = f.to_f64() / sr.to_f64()
+
+        // Kick drum on beat 0 (and beat 2 in 4/4)
+        let kick: f64 = if (step_in_bar == 0 || (bpb == 4 && step_in_bar == 2 && (bar_idx % 2 == 1))) && t_beat < 0.14 {
+            let k_env = std.f64.exp(-t_beat * 26.0)
+            let k_freq = 48.0 + 110.0 * std.f64.exp(-t_beat * 38.0)
+            std.f64.sin(two_pi * k_freq * t_beat) * k_env * 0.34
+        } else { 0.0 }
+
+        // Snare on beat 1 / 3 (backbeat)
+        noise_rng = (noise_rng * 6364136223846793005u64) + 1442695040888963407u64
+        let white = (((noise_rng >> 33) & 0xFFFFu64).to_f64() / 32768.0) - 1.0
+        let snare: f64 = if (step_in_bar == 1 || step_in_bar == 3) && t_beat < 0.12 {
+            let s_env = std.f64.exp(-t_beat * 30.0)
+            (white * 0.7 + std.f64.sin(two_pi * 190.0 * t_beat) * 0.3) * s_env * 0.18
+        } else { 0.0 }
+
+        // Hi-hat on every eighth note
+        let hat: f64 = if t_half < 0.035 {
+            white * std.f64.exp(-t_half * 90.0) * 0.06
+        } else { 0.0 }
+
+        let drum_l = (kick + snare * 0.95 + hat * 0.85).to_f32()
+        let drum_r = (kick + snare * 1.05 + hat * 1.15).to_f32()
+        let idx = f * 2
+        drums.samples[idx] = drum_l
+        drums.samples[idx + 1] = drum_r
+
+        // Bassline: root octave 2
+        let c_root = chord_roots[bar_idx]
+        let bass_midi = 36 + c_root
+        let bass_hz = music_score.midi_to_hz(bass_midi)
+        let bass_env = std.f64.exp(-t_beat * 3.5) * 0.85 + 0.15
+        let bass_sig = (std.f64.sin(two_pi * bass_hz * t_abs) * 0.75 + std.f64.sin(two_pi * bass_hz * 2.0 * t_abs) * 0.25) * bass_env * 0.22
+        bass.samples[idx] = bass_sig.to_f32()
+        bass.samples[idx + 1] = bass_sig.to_f32()
+
+        // Harmony: warm stereo triad pad
+        let third_off: i32 = if chord_is_min[bar_idx] { 3 } else { 4 }
+        let f_r = music_score.midi_to_hz(48 + c_root)
+        let f_3 = music_score.midi_to_hz(48 + c_root + third_off)
+        let f_5 = music_score.midi_to_hz(48 + c_root + 7)
+        let pad_env = 0.7 + 0.3 * std.f64.sin(two_pi * 0.5 * t_abs)
+        let hl = (std.f64.sin(two_pi * f_r * t_abs) + std.f64.sin(two_pi * (f_3 * 1.002) * t_abs) + std.f64.sin(two_pi * f_5 * t_abs)) * 0.065 * pad_env
+        let hr = (std.f64.sin(two_pi * (f_r * 0.998) * t_abs) + std.f64.sin(two_pi * f_3 * t_abs) + std.f64.sin(two_pi * (f_5 * 1.002) * t_abs)) * 0.065 * pad_env
+        harmony.samples[idx] = hl.to_f32()
+        harmony.samples[idx + 1] = hr.to_f32()
+    }
+
+    StemSet { vocals: move vocals, drums: move drums, bass: move bass, harmony: move harmony }
+}
+
+/// Mix a `StemSet` according to `tracks` (gain dB, equal-power pan, mute, solo) with soft-clip limiting.
+pub fn mix_stems(stems: StemSet, tracks: Vec<StemTrack>) -> audio.Buffer {
+    let frames = stems.vocals.frames()
+    let sr = stems.vocals.sample_rate
+    let out = audio.Buffer.silent(sr, frames)
+    if frames == 0 { return move out }
+
+    let any_solo = false
+    for tr in tracks {
+        if tr.solo { any_solo = true }
+    }
+
+    for tr in tracks {
+        if tr.muted { continue }
+        if any_solo && !tr.solo { continue }
+        let g = audio.db_to_lin(tr.gain_db.to_f32())
+        let (pl, pr) = audio.equal_power_pan(std.num.clamp(tr.pan, -1.0, 1.0).to_f32())
+        let gl = g * pl
+        let gr = g * pr
+        let src = match tr.kind {
+            .Vocals => stems.vocals.samples.view_of()
+            .Drums => stems.drums.samples.view_of()
+            .Bass => stems.bass.samples.view_of()
+            .Harmony => stems.harmony.samples.view_of()
+        }
+        let n = std.num.min(out.samples.len(), src.len())
+        let i: u64 = 0
+        while i + 1 < n {
+            out.samples[i] += src[i] * gl
+            out.samples[i + 1] += src[i + 1] * gr
+            i += 2
+        }
+    }
+
+    for i in 0..out.samples.len() {
+        out.samples[i] = soft_clip(out.samples[i])
+    }
+    move out
+}
+
+/// Measure stereo peak, RMS, and peak dBFS of an `audio.Buffer`.
+pub fn measure_audio(buf: audio.Buffer) -> AudioMeters {
+    let frames = buf.frames()
+    if frames == 0 { return AudioMeters {} }
+    let peak_l: f32 = 0.0
+    let peak_r: f32 = 0.0
+    let sum_l: f64 = 0.0
+    let sum_r: f64 = 0.0
+    for f in 0..frames {
+        let l = std.f32.abs(buf.samples[f * 2])
+        let r = std.f32.abs(buf.samples[f * 2 + 1])
+        if l > peak_l { peak_l = l }
+        if r > peak_r { peak_r = r }
+        sum_l += (l * l).to_f64()
+        sum_r += (r * r).to_f64()
+    }
+    let rms_l = std.f64.sqrt(sum_l / frames.to_f64()).to_f32()
+    let rms_r = std.f64.sqrt(sum_r / frames.to_f64()).to_f32()
+    let pk = std.f32.max(peak_l, peak_r)
+    let peak_db: f32 = if pk > 0.00001 { (20.0 * std.f64.log10(pk.to_f64())).to_f32() } else { -60.0 }
+    AudioMeters { peak_l, peak_r, rms_l, rms_r, peak_db }
+}
+
+/// Downsample an `audio.Buffer` into `bars` peak amplitude values in `[0.0, 1.0]` for waveform display.
+pub fn waveform_peaks(buf: audio.Buffer, bars: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled<f32>(bars, 0.0)
+    let frames = buf.frames()
+    if frames == 0 || bars == 0 { return move out }
+    let step = std.num.max(1u64, frames / bars)
+    for b in 0..bars {
+        let f0 = b * step
+        let f1 = std.num.min(frames, f0 + step)
+        let pk: f32 = 0.0
+        let f = f0
+        let stride = std.num.max(1u64, (f1 - f0) / 32)
+        while f < f1 {
+            let l = std.f32.abs(buf.samples[f * 2])
+            let r = std.f32.abs(buf.samples[f * 2 + 1])
+            let m = std.f32.max(l, r)
+            if m > pk { pk = m }
+            f += stride
+        }
+        out[b] = std.f32.clamp(pk, 0.0, 1.0)
+    }
+    move out
+}
+
+/// Encode stereo 48 kHz `audio.Buffer` to 16-bit PCM WAV bytes.
+pub fn encode_wav_bytes(buf: audio.Buffer) -> Vec<u8> fails { AudioError } {
+    audio.encode_wav_i16(buf) catch { _ => fail AudioError { detail: "WAV encoding failed" } }
+}
+
+/// Encode stereo 48 kHz `audio.Buffer` to lossless 16-bit FLAC bytes via Blood's `flac` package.
+pub fn encode_flac_bytes(buf: audio.Buffer) -> Vec<u8> fails { AudioError } {
+    let n = buf.samples.len()
+    let pcm = std.bytes.Bytes.with_capacity(n * 2)
+    for i in 0..n {
+        let clamped = std.f32.clamp(buf.samples[i], -1.0, 1.0)
+        let scaled = std.f64.round((clamped * 32767.0).to_f64()).to_i64()
+        let s16 = std.num.clamp(scaled, -32768i64, 32767i64)
+        let u16_bits: u16 = if s16 < 0 { (s16 + 65536i64).to_u16() } else { s16.to_u16() }
+        pcm.push_u16_le(u16_bits)
+    }
+    let fmt = flac.Format { sample_rate: buf.sample_rate, channels: 2u8, bits_per_sample: 16u8 }
+    flac.encode(fmt, pcm.view_of()) catch { _ => fail AudioError { detail: "FLAC encoding failed" } }
+}

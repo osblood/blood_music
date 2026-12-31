@@ -1,0 +1,11 @@
+# blood_music.spin — Spin continuous radio stream RPCs
+
+service SpinService {
+  version:     "0.1.0"
+  description: "Configure Spin radio ingredients (genres, instruments, moods, voice) and generate the next track."
+  auth:        enforced
+
+  spin_status()             -> SpinStatus     @auth("music.spin") @readonly
+  spin_toggle(index: u64)   -> SpinStatus     error: Failed @auth("music.spin")
+  spin_next()               -> SpinNextResult error: Failed @auth("music.spin")
+}

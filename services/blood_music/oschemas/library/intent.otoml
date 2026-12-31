@@ -1,0 +1,12 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_music"
+domain  = "library"
+summary = "Search 200 built-in multilingual example prompts and inspect active backend and looped-transformer configuration."
+keywords = ["examples", "prompts", "library", "backend", "models"]
+purposes = [
+  "search 200 built-in multilingual example prompts",
+  "filter example prompts by language, genre family, or keyword",
+  "inspect active inference backend and looped-transformer configuration",
+]

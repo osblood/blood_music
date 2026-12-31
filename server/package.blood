@@ -1,0 +1,15 @@
+/// `hmusic`: headless OSchema binary RPC backend and CLI for Blood Music (zero UI/GPU dependencies).
+Package {
+    name: "music_server"
+    entry: "music_server.main"
+    ffi: Ffi { symbols: ["hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    deps: [
+        Dep { name: "music_core", source: .Path { path: "../lib/music_core" } }
+        Dep { name: "music_score", source: .Path { path: "../lib/music_score" } }
+        Dep { name: "music_audio", source: .Path { path: "../lib/music_audio" } }
+        Dep { name: "music_examples", source: .Path { path: "../lib/music_examples" } }
+        Dep { name: "music_engine", source: .Path { path: "../lib/music_engine" }, caps: [.Fs, .Env, .Process] }
+        Dep { name: "rpcbin" }
+        Dep { name: "command_line" }
+    ]
+}

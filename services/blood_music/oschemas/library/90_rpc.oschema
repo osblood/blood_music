@@ -1,0 +1,10 @@
+# blood_music.library — example prompt discovery and backend status RPCs
+
+service LibraryService {
+  version:     "0.1.0"
+  description: "Search built-in multilingual ACE Music example prompts and inspect active backend configuration."
+  auth:        enforced
+
+  examples_list(filter: ExampleFilter) -> [ExampleInfo] @auth("music.library") @readonly
+  backend_info()                       -> BackendStatus @auth("music.library") @readonly
+}

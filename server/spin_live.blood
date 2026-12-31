@@ -1,0 +1,63 @@
+/// Implementation of the `blood_music.spin` OSchema domain.
+namespace music_server.spin
+
+priv fn spin_fault(kind: FailedKind, detail: str) -> rpcbin.Fault {
+    let data = std.json.encode(Failed { kind, detail: .Some(detail.clone()) })
+    rpcbin.declared(0, detail, .Some(data))
+}
+
+priv fn to_status(st: music_engine.SpinState) -> SpinStatus {
+    let items: Vec<SpinIngredientInfo> = []
+    for i in 0..st.ingredients.len() {
+        let ing = st.ingredients[i].clone()
+        items.push(SpinIngredientInfo {
+            index: i
+            category: ing.category
+            label: ing.label
+            active: ing.active
+        })
+    }
+    SpinStatus {
+        active: st.active
+        target_bpm: st.target_bpm
+        caption: st.build_caption()
+        history_len: st.history_ids.len()
+        ingredients: move items
+    }
+}
+
+pub layer SpinApi.Live: SpinApi needs { rpcbin.Caller, music_server.Store } {
+    fn spin_status() -> SpinStatus fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        to_status(s.spin)
+    }
+
+    fn spin_toggle(index: u64) -> SpinStatus fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        if !s.spin_toggle(index) {
+            fail spin_fault(.Invalid, "ingredient index out of range: $index")
+        }
+        s.commands_run += 1
+        let st = s.spin.clone()
+        music_server.Store.replace(move s)
+        to_status(st)
+    }
+
+    fn spin_next() -> SpinNextResult fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.spin_next() catch {
+            music_engine.EngineError { detail } => fail spin_fault(.Invalid, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        SpinNextResult {
+            song_id: rec.id
+            title: rec.title
+            caption: rec.caption
+            bpm: rec.plan.bpm
+        }
+    }
+}

@@ -1,0 +1,178 @@
+/// Song library records, Speech/SFX tasks, Saved Prompts, Spin radio state, and Backend status types.
+namespace music_engine
+
+pub struct EngineError {
+    pub detail: str
+}
+
+/// Which audio creation task produced a library item.
+@derive(Copy, Eq, std.Json)
+pub enum TaskKind {
+    Song
+    Speech
+    Sound
+}
+
+pub fn TaskKind.as_str(k: TaskKind) -> str {
+    match k {
+        .Song => "song"
+        .Speech => "speech"
+        .Sound => "sound"
+    }
+}
+
+pub fn TaskKind.from_str(s: str) -> TaskKind {
+    match std.text.ascii_lower_str(s.trim()) {
+        "speech" | "tts" => .Speech
+        "sound" | "sfx" | "sounds" => .Sound
+        _ => .Song
+    }
+}
+
+/// A saved user prompt under `Prompts -> Mine`.
+@derive(std.Json)
+pub struct SavedPrompt {
+    pub id: str
+    pub title: str
+    pub caption: str
+    pub lyrics: str
+    pub tags: str = ""
+}
+
+/// A saved Spin mix preset ("Disc").
+@derive(std.Json)
+pub struct SpinDisc {
+    pub id: str
+    pub name: str
+    pub bpm: u32
+    pub rhythm: str
+    pub active_labels: Vec<str> = []
+}
+
+/// A complete generated or in-progress song / speech / sound stored in the Blood Music library.
+@derive(std.Json)
+pub struct SongRecord {
+    pub id: str
+    pub title: str
+    pub task_kind: TaskKind = .Song
+    pub caption: str
+    pub lyrics: str
+    pub status: music_core.SongStatus = .Complete
+    pub plan: music_core.SongPlan = music_core.SongPlan {}
+    pub abc_score: str = ""
+    pub options: music_core.GenerationOptions = music_core.GenerationOptions {}
+    pub stems: Vec<music_audio.StemTrack> = music_audio.default_stem_tracks()
+    pub waveform: Vec<f32> = []
+    pub parent_id: str = ""
+    pub version: u32 = 1
+    pub origin: str = "original"
+    pub backend_used: str = "synth"
+    pub voice_preset: music_audio.VoicePreset = .Original
+    pub vocal_pitch_shift: i32 = 0
+    pub video_theme: music_audio.VideoTheme = .SpectrumHorizon
+    pub artwork_style: str = "Vinyl Aurora"
+    pub voice_ref_id: str = ""
+    pub style_ref_id: str = ""
+    pub liked: i32 = 0
+    pub peak_db: f32 = -6.0
+    pub audio_wav_path: str = ""
+    pub audio_flac_path: str = ""
+    pub cover_png_path: str = ""
+    pub remote_session_id: str = ""
+    pub created_seq: u64 = 0
+}
+
+/// One selectable ingredient chip in Spin mode (genre, instrument, mood, voice, rhythm).
+@derive(std.Json)
+pub struct SpinIngredient {
+    pub category: str
+    pub label: str
+    pub active: bool = false
+}
+
+/// Spin continuous AI radio session state.
+@derive(std.Json)
+pub struct SpinState {
+    pub active: bool = false
+    pub seed_song_id: str = ""
+    pub auto_queue: bool = true
+    pub keep_only_liked: bool = false
+    pub target_bpm: u32 = 116
+    pub rhythm: str = "Steady"
+    pub chorus_hook: str = ""
+    pub custom_tags: str = ""
+    pub ingredients: Vec<SpinIngredient> = []
+    pub discs: Vec<SpinDisc> = []
+    pub history_ids: Vec<str> = []
+}
+
+/// Runtime backend & looped-transformer hardware summary.
+@derive(std.Json)
+pub struct BackendInfo {
+    pub readiness: str = "ready"
+    pub active_backend: music_core.BackendKind = .Synth
+    pub active_model: music_core.ModelFamily = .Flash
+    pub transformer: music_core.LoopedTransformerConfig = music_core.LoopedTransformerConfig {}
+    pub models_dir: str = ""
+    pub data_dir: str = ""
+    pub local_acemusic_available: bool = false
+    pub ffmpeg_available: bool = false
+    pub api_key_configured: bool = false
+}
+
+/// Built-in curated Spin Discs matching ACE Music Spin presets.
+pub fn default_spin_discs() -> Vec<SpinDisc> {
+    [
+        SpinDisc { id: "tokyo", name: "Tokyo Midnight", bpm: 116, rhythm: "Four-on-the-Floor", active_labels: ["City Pop", "Saxophone", "Fender Rhodes", "Midnight Glow", "Female Vocal"] }
+        SpinDisc { id: "harbor", name: "Harbor Jazz", bpm: 104, rhythm: "Swing", active_labels: ["Jazz Rock", "Saxophone", "Acoustic Guitar", "Cinematic", "Duet"] }
+        SpinDisc { id: "sunset", name: "Sunset House", bpm: 124, rhythm: "Four-on-the-Floor", active_labels: ["Deep House", "Analog Synth", "Uplifting", "Female Vocal"] }
+        SpinDisc { id: "cabin", name: "Acoustic Cabin", bpm: 98, rhythm: "Steady", active_labels: ["Indie Folk", "Acoustic Guitar", "Midnight Glow", "Male Vocal"] }
+        SpinDisc { id: "cinema", name: "Nordic Cinema", bpm: 76, rhythm: "Half-Time", active_labels: ["Lo-Fi Jazz", "String Orchestra", "Cinematic", "Instrumental"] }
+    ]
+}
+
+/// Default Spin ingredients covering genres, instruments, moods, and voices.
+pub fn default_spin_ingredients() -> Vec<SpinIngredient> {
+    [
+        SpinIngredient { category: "genre", label: "City Pop", active: true }
+        SpinIngredient { category: "genre", label: "Jazz Rock", active: false }
+        SpinIngredient { category: "genre", label: "Deep House", active: false }
+        SpinIngredient { category: "genre", label: "Indie Folk", active: false }
+        SpinIngredient { category: "genre", label: "Lo-Fi Jazz", active: false }
+        SpinIngredient { category: "genre", label: "Bossa Nova", active: false }
+        SpinIngredient { category: "genre", label: "Synthwave", active: false }
+        SpinIngredient { category: "instrument", label: "Saxophone", active: true }
+        SpinIngredient { category: "instrument", label: "Fender Rhodes", active: true }
+        SpinIngredient { category: "instrument", label: "Analog Synth", active: false }
+        SpinIngredient { category: "instrument", label: "Acoustic Guitar", active: false }
+        SpinIngredient { category: "instrument", label: "String Orchestra", active: false }
+        SpinIngredient { category: "instrument", label: "Electric Guitar", active: false }
+        SpinIngredient { category: "mood", label: "Midnight Glow", active: true }
+        SpinIngredient { category: "mood", label: "Uplifting", active: false }
+        SpinIngredient { category: "mood", label: "Cinematic", active: false }
+        SpinIngredient { category: "mood", label: "Dreamy", active: false }
+        SpinIngredient { category: "voice", label: "Female Vocal", active: true }
+        SpinIngredient { category: "voice", label: "Male Vocal", active: false }
+        SpinIngredient { category: "voice", label: "Duet", active: false }
+        SpinIngredient { category: "voice", label: "Instrumental", active: false }
+    ]
+}
+
+/// Build a Spin prompt caption from all active ingredients, rhythm, BPM, and custom tags.
+pub fn SpinState.build_caption(st: SpinState) -> str {
+    let parts: Vec<str> = []
+    for ing in st.ingredients {
+        if ing.active { parts.push(ing.label.clone()) }
+    }
+    if !st.rhythm.trim().is_empty() {
+        parts.push("${st.rhythm.trim()} groove")
+    }
+    if !st.custom_tags.trim().is_empty() {
+        parts.push(st.custom_tags.trim().clone())
+    }
+    if parts.len() == 0 {
+        return "Warm electronic groove with Rhodes piano and crisp drums, ${st.target_bpm} BPM"
+    }
+    let joined = std.text.join(parts, ", ")
+    "$joined, ${st.target_bpm} BPM, polished 48 kHz studio production"
+}

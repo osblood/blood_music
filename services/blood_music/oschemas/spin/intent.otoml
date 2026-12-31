@@ -1,0 +1,12 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_music"
+domain  = "spin"
+summary = "Spin continuous AI music radio stream with live genre, instrument, mood, and voice mixing."
+keywords = ["spin", "radio", "stream", "mix", "genre", "next"]
+purposes = [
+  "inspect Spin continuous AI radio session status",
+  "toggle genre, instrument, mood, and voice Spin ingredients",
+  "generate the next continuous Spin radio track",
+]

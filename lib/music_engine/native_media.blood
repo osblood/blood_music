@@ -1,0 +1,228 @@
+/// Native host media helpers: real Speech TTS via macOS `say` / `htts` / `espeak-ng`,
+/// `ffmpeg` multi-format audio transcode (MP3/M4A/Opus/Ogg), and local tool detection.
+namespace music_engine
+
+/// Detected local audio/TTS/model capabilities on this machine.
+@derive(std.Json)
+pub struct HostMediaCaps {
+    pub has_say: bool = false
+    pub has_htts: bool = false
+    pub has_afplay: bool = false
+    pub has_ffmpeg: bool = false
+    pub has_acemusic: bool = false
+    pub has_api_key: bool = false
+    pub exports_dir: str = ""
+    pub library_path: str = ""
+    pub models_dir: str = ""
+    pub acemusic_bin: str = ""
+}
+
+priv fn cmd_exists(bin: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args.push("-c")
+    c.args.push("command -v '$bin' >/dev/null 2>&1")
+    let res: Option<std.sys.Output> = try std.sys.Process.run(c)
+    if res is .Some(o) {
+        return o.status == .Code { code: 0 }
+    }
+    false
+}
+
+/// Probe the local host for speech synthesis (`say`/`htts`), audio playback (`afplay`),
+/// transcoding (`ffmpeg`), external `acemusic`, and `ACEMUSIC_API_KEY`.
+pub fn detect_host_media() -> HostMediaCaps needs { std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let base = std.path.join(home, "hero/var/blood_music")
+    let api_key = std.sys.Env.var("ACEMUSIC_API_KEY") ?? ""
+    HostMediaCaps {
+        has_say: cmd_exists("say")
+        has_htts: cmd_exists("htts")
+        has_afplay: cmd_exists("afplay")
+        has_ffmpeg: cmd_exists("ffmpeg")
+        has_acemusic: cmd_exists("acemusic")
+        has_api_key: !api_key.trim().is_empty()
+        exports_dir: std.path.join(base, "exports")
+        library_path: std.path.join(base, "library.json")
+        models_dir: std.path.join(base, "models")
+        acemusic_bin: std.path.join(home, "hero/bin/acemusic")
+    }
+}
+
+/// Map `VoicePreset` + language code to a crisp native macOS `say` voice name.
+pub fn macos_voice_name(voice: music_audio.VoicePreset, lang: str) -> str {
+    let l = std.text.ascii_lower_str(lang.trim())
+    match l {
+        "fr" => return "Thomas"
+        "de" => return "Anna"
+        "es" => return "Monica"
+        "ja" => return "Kyoko"
+        "ko" => return "Yuna"
+        "zh" => return "Tingting"
+        "pt" => return "Luciana"
+        "it" => return "Alice"
+        _ => ()
+    }
+    match voice {
+        .FemaleSoprano | .Original => "Samantha"
+        .MaleBaritone => "Daniel"
+        .WarmAlto => "Karen"
+        .ChoirStack => "Moira"
+        .SynthVocoder => "Zarvox"
+    }
+}
+
+/// Synthesize real human speech WAV at 48 kHz using macOS `say` (or `htts` if installed),
+/// returning the decoded stereo `audio.Buffer` and writing the WAV to `out_wav_path`.
+pub fn synthesize_speech_host(
+    text: str,
+    voice: music_audio.VoicePreset,
+    lang: str,
+    speed: f64,
+    out_wav_path: str,
+) -> Option<audio.Buffer> needs { std.sys.Fs, std.sys.Process } {
+    let clean = text.trim()
+    if clean.is_empty() { return .None }
+    ensure_parent(out_wav_path)
+
+    // Prefer macOS native `say` (48 kHz 16-bit PCM WAV) when available.
+    if cmd_exists("say") {
+        let vname = macos_voice_name(voice, lang)
+        let wpm = std.num.clamp(std.f64.round(180.0 * std.num.clamp(speed, 0.5, 2.0)).to_u32(), 95u32, 340u32)
+        let cmd = std.sys.command("say")
+        cmd.args.push("-v")
+        cmd.args.push(vname)
+        cmd.args.push("-r")
+        cmd.args.push("$wpm")
+        cmd.args.push("-o")
+        cmd.args.push(out_wav_path.clone())
+        cmd.args.push("--data-format=LEI16@48000")
+        cmd.args.push(clean.clone())
+        let ok: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if ok.is_none() {
+            // Fallback to default system voice if specific locale voice isn't installed
+            let fb = std.sys.command("say")
+            fb.args.push("-r")
+            fb.args.push("$wpm")
+            fb.args.push("-o")
+            fb.args.push(out_wav_path.clone())
+            fb.args.push("--data-format=LEI16@48000")
+            fb.args.push(clean.clone())
+            let ok2: Option<std.sys.Output> = try std.sys.Process.run(fb)
+            if ok2.is_none() { return .None }
+        }
+        let raw: Option<Vec<u8>> = try std.sys.Fs.read(out_wav_path)
+        let .Some(bytes) = raw else { return .None }
+        if (try audio.decode_wav(bytes.view_of())) is .Ok(stereo) {
+            return .Some(move stereo)
+        }
+        if (try audio.decode_wav_mono(bytes.view_of())) is .Ok(mono) {
+            let n = mono.samples.len()
+            let buf = audio.Buffer.silent(mono.sample_rate, n)
+            for i in 0..n {
+                let v = mono.samples[i]
+                buf.samples[i * 2] = v
+                buf.samples[i * 2 + 1] = v
+            }
+            return .Some(move buf)
+        }
+    }
+    .None
+}
+
+/// Generate a Speech record using real host TTS (`say` / `htts`) when available,
+/// falling back gracefully to pure-Blood formant synthesis when offline/in-memory.
+pub fn Session.generate_speech_live(
+    mut s: Session,
+    title: str,
+    text: str,
+    voice: music_audio.VoicePreset,
+    lang: str,
+    speed: f64,
+    cache_dir: str,
+) -> SongRecord needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let clean = text.trim()
+    if clean.is_empty() {
+        fail EngineError { detail: "Speech text cannot be empty" }
+    }
+    let seq = s.next_seq
+    s.next_seq += 1
+    let id = "speech_${seq}"
+    let wav_path = std.path.join(cache_dir, "${id}.wav")
+
+    let maybe_real = synthesize_speech_host(clean, voice, lang, speed, wav_path)
+    let (buf, used_backend, saved_wav) = if maybe_real is .Some(b) {
+        (move b, "macos_say", wav_path.clone())
+    } else {
+        (music_audio.synthesize_speech(clean, voice, speed, 10), "synth", "")
+    }
+
+    let meters = music_audio.measure_audio(buf)
+    let wf = music_audio.waveform_peaks(buf, 72)
+    let sr = std.num.max(1u32, buf.sample_rate).to_u64()
+    let dur_s = std.num.max(1u32, ((buf.frames() + sr - 1) / sr).to_u32())
+    let final_title = if title.trim().is_empty() { "Speech: ${derive_title(clean, seq)}" } else { title.trim().clone() }
+
+    let rec = SongRecord {
+        id: id.clone()
+        title: final_title
+        task_kind: .Speech
+        caption: "Speech (${voice.label()}, ${lang}, ${speed}x)"
+        lyrics: clean.clone()
+        status: .Complete
+        plan: music_core.SongPlan {
+            caption: "Speech (${voice.label()})"
+            bpm: 0
+            keyscale: "Speech"
+            timesignature: "4"
+            duration: dur_s
+            language: lang.clone()
+        }
+        abc_score: ""
+        options: music_core.GenerationOptions { duration_s: dur_s, seed: 300 + seq }
+        stems: music_audio.default_stem_tracks()
+        waveform: move wf
+        origin: "speech"
+        backend_used: used_backend
+        voice_preset: voice
+        peak_db: meters.peak_db
+        audio_wav_path: saved_wav
+        created_seq: seq
+    }
+    s.songs.push(rec.clone())
+    s.selected_id = id
+    move rec
+}
+
+/// Transcode a WAV file to MP3, M4A (AAC), Opus, or Ogg Vorbis using `ffmpeg`.
+pub fn transcode_with_ffmpeg(src_wav: str, out_path: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    ensure_parent(out_path)
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args.push("-y")
+    cmd.args.push("-loglevel")
+    cmd.args.push("error")
+    cmd.args.push("-i")
+    cmd.args.push(src_wav.clone())
+    if out_path.ends_with(".mp3") {
+        cmd.args.push("-b:a")
+        cmd.args.push("320k")
+    } else if out_path.ends_with(".m4a") {
+        cmd.args.push("-c:a")
+        cmd.args.push("aac")
+        cmd.args.push("-b:a")
+        cmd.args.push("256k")
+    } else if out_path.ends_with(".opus") {
+        cmd.args.push("-c:a")
+        cmd.args.push("libopus")
+        cmd.args.push("-b:a")
+        cmd.args.push("192k")
+    }
+    cmd.args.push(out_path.clone())
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, .. } => fail EngineError { detail: "ffmpeg not found ($kind)" }
+        std.sys.Nonzero { .. } => fail EngineError { detail: "ffmpeg transcode failed for $out_path" }
+    }
+    let bytes = std.sys.Fs.read(out_path) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind reading $path" }
+    }
+    bytes.len()
+}

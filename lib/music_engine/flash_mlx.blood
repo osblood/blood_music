@@ -1,0 +1,370 @@
+/// Resident Apple MLX / ACE Music V1 Flash HTTP client (`http://127.0.0.1:23765`).
+/// Connects `hmusic` and `hmusic_ui` directly to the local Looped Qwen3.5 2B + DSpark +
+/// 2B DiT + Oobleck 48 kHz neural music engine with non-blocking session polling.
+namespace music_engine
+
+pub const MLX_DEFAULT_URL: str = "http://127.0.0.1:23765"
+
+/// Live status of the local ACE Music V1 Flash MLX inference service.
+@derive(std.Json)
+pub struct MlxServiceInfo {
+    pub online: bool = false
+    /// `"ready" | "warming" | "cold" | "failed" | "offline"`
+    pub readiness: str = "offline"
+    pub lm_backend: str = ""
+    pub flash_precision: str = "4-bit"
+    pub audio_backend: str = ""
+    pub busy: bool = false
+    pub current_id: str = ""
+}
+
+/// Live local installation & download status of the ~13 GB ACE Music V1 Flash MLX models.
+@derive(std.Json)
+pub struct ModelInstallStatus {
+    pub acemusic_installed: bool = false
+    pub venv_ready: bool = false
+    pub downloading_now: bool = false
+    pub models_mb: u64 = 0
+    pub target_mb: u64 = 13000
+    pub models_dir: str = ""
+    pub log_tail: str = ""
+}
+
+priv fn sh_ok(script: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args.push("-c")
+    c.args.push(script.clone())
+    let res: Option<std.sys.Output> = try std.sys.Process.run(c)
+    if res is .Some(o) {
+        return o.status == .Code { code: 0 }
+    }
+    false
+}
+
+/// Probe disk and process state for the `acemusic` binary, MLX Python venv, and ~13 GB Flash weights.
+pub fn mlx_install_status(acemusic_bin: str, models_dir: str) -> ModelInstallStatus needs { std.sys.Fs, std.sys.Process } {
+    let bin_ok = !acemusic_bin.is_empty() && (std.sys.Fs.exists(acemusic_bin) ?? false)
+
+    // Check if Apple MLX Python venv has mlx installed
+    let venv_ok = sh_ok("ls -d \"$$HOME/Library/Application Support/acemusic/runtime\"/*/venv/lib/python*/site-packages/mlx >/dev/null 2>&1")
+
+    // Check if a download or setup process is currently running
+    let dl_now = sh_ok("pgrep -f 'acemusic.*(setup|download)' >/dev/null 2>&1")
+
+    // Measure actual downloaded model size in MB (`du -sm`)
+    let mb: u64 = 0
+    if !models_dir.is_empty() && (std.sys.Fs.exists(models_dir) ?? false) {
+        let du_cmd = std.sys.command("sh")
+        du_cmd.args.push("-c")
+        du_cmd.args.push("du -sm '$models_dir' 2>/dev/null | awk '{print $$1}'")
+        let du_out: Option<std.sys.Output> = try std.sys.Process.run(du_cmd)
+        if du_out is .Some(o) {
+            let parsed: Option<u64> = try std.num.parse_u64(o.stdout.trim())
+            if parsed is .Some(v) { mb = v }
+        }
+    }
+
+    // Read tail of download.log if present
+    let log_tail = ""
+    let log_cmd = std.sys.command("sh")
+    log_cmd.args.push("-c")
+    log_cmd.args.push("tail -n 6 \"$$HOME/hero/var/blood_music/download.log\" 2>/dev/null || true")
+    let log_out: Option<std.sys.Output> = try std.sys.Process.run(log_cmd)
+    if log_out is .Some(o) { log_tail = o.stdout.trim().clone() }
+    if log_tail.is_empty() && dl_now {
+        if !venv_ok {
+            log_tail = "Installing Apple MLX Python runtime (mlx-metal, mlx-audio, transformers)..."
+        } else {
+            log_tail = "Downloading ACE Music V1 Flash weights (~13 GB) into $models_dir..."
+        }
+    }
+
+    ModelInstallStatus {
+        acemusic_installed: bin_ok
+        venv_ready: venv_ok
+        downloading_now: dl_now
+        models_mb: mb
+        target_mb: 13000
+        models_dir: models_dir.clone()
+        log_tail
+    }
+}
+
+/// Start installing/downloading the ACE Music V1 Flash MLX engine + weights in the background,
+/// writing live progress to `~/hero/var/blood_music/download.log`.
+pub fn mlx_start_download(acemusic_bin: str, models_dir: str) -> bool needs { std.sys.Process } {
+    let bin = if acemusic_bin.trim().is_empty() { "$$HOME/hero/bin/acemusic" } else { acemusic_bin.trim().clone() }
+    let mdir = if models_dir.trim().is_empty() { "$$HOME/hero/var/blood_music/models" } else { models_dir.trim().clone() }
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("mkdir -p \"$$HOME/hero/bin\" \"$$HOME/hero/var/blood_music/models\" && (echo 'Starting ACE Music V1 Flash MLX setup & model download...'; if [ ! -x '$bin' ]; then echo 'Downloading acemusic binary...'; curl -fsSL https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/acemusic-darwin-arm64.tar.gz | tar -xzOf - acemusic > '$bin.new' && chmod 755 '$bin.new' && mv -f '$bin.new' '$bin'; fi; '$bin' setup && '$bin' download --models '$mdir' && echo 'DONE: Models downloaded! Click Start MLX Engine.') >\"$$HOME/hero/var/blood_music/download.log\" 2>&1 </dev/null &")
+    let ok: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    ok.is_some()
+}
+
+/// Stop the resident `acemusic` MLX service.
+pub fn mlx_stop_daemon(acemusic_bin: str) -> bool needs { std.sys.Process } {
+    let bin = if acemusic_bin.trim().is_empty() { "acemusic" } else { acemusic_bin.trim().clone() }
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("('$bin' service stop || acemusic service stop) </dev/null >/dev/null 2>&1 &")
+    let ok: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    ok.is_some()
+}
+
+/// Incremental poll result from `GET /api/sessions/{id}/events?since=N&progress=1`.
+@derive(std.Json)
+pub struct MlxPollUpdate {
+    pub ok: bool = false
+    pub status: str = "running"
+    pub last_seq: u64 = 0
+    pub stage: str = ""
+    pub audio_ready_s: f64 = 0.0
+    pub plan_bpm: u32 = 0
+    pub plan_key: str = ""
+    pub plan_duration: u32 = 0
+    pub plan_lang: str = ""
+    pub abc_text: str = ""
+    pub error_msg: str = ""
+}
+
+priv fn cursor_str(raw: str, key: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let f = cur.field(key) catch { _ => return "" }
+    f.as_str() catch { _ => "" }
+}
+
+priv fn cursor_bool(raw: str, key: str) -> bool {
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let f = cur.field(key) catch { _ => return false }
+    f.as_bool() catch { _ => false }
+}
+
+/// Fast 1-second readiness probe of the resident ACE Music V1 Flash MLX daemon.
+pub fn mlx_probe(base_url: str = MLX_DEFAULT_URL) -> MlxServiceInfo needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("--max-time")
+    cmd.args.push("1")
+    cmd.args.push("${base_url}/api/info")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(res) = out else { return MlxServiceInfo {} }
+    let body = res.stdout
+    let rd = cursor_str(body, "readiness")
+    if rd.is_empty() { return MlxServiceInfo {} }
+    MlxServiceInfo {
+        online: true
+        readiness: rd
+        lm_backend: cursor_str(body, "lm_backend")
+        flash_precision: cursor_str(body, "flash_precision")
+        audio_backend: cursor_str(body, "audio_backend")
+        busy: cursor_bool(body, "busy")
+        current_id: cursor_str(body, "current")
+    }
+}
+
+/// Start the resident `acemusic` MLX service in the background pointing at `models_dir`.
+pub fn mlx_start_daemon(acemusic_bin: str, models_dir: str) -> bool needs { std.sys.Process } {
+    let bin = if acemusic_bin.trim().is_empty() { "acemusic" } else { acemusic_bin.trim().clone() }
+    let mdir = models_dir.trim()
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("('$bin' service start --models '$mdir' || acemusic service start --models '$mdir') </dev/null >/dev/null 2>&1 &")
+    let ok: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    ok.is_some()
+}
+
+@derive(std.Json)
+priv struct MlxCreateReq {
+    caption: str
+    lyrics: str
+    duration: u32
+    seed: u64
+    abc: bool
+    music: bool
+    streaming: bool
+}
+
+/// Submit a new song generation request to `POST /api/sessions` and return the remote session ID.
+pub fn mlx_submit_song(
+    base_url: str,
+    caption: str,
+    lyrics: str,
+    opts: music_core.GenerationOptions,
+) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let clean_lyr = if music_core.is_instrumental_lyric(lyrics) { "" } else { lyrics.trim().clone() }
+    let req = MlxCreateReq {
+        caption: caption.trim().clone()
+        lyrics: clean_lyr
+        duration: std.num.clamp(opts.duration_s, 10u32, 600u32)
+        seed: opts.seed
+        abc: opts.output_mode != .Audio
+        music: opts.output_mode != .ScoreOnly
+        streaming: opts.stream
+    }
+    let payload = std.json.encode(req)
+    let tmp_req = "/tmp/blood_music_mlx_req.json"
+    let pb = std.bytes.of_str(payload)
+    std.sys.Fs.write_atomic(tmp_req, pb.view_of()) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
+    }
+
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("--max-time")
+    cmd.args.push("5")
+    cmd.args.push("-X")
+    cmd.args.push("POST")
+    cmd.args.push("-H")
+    cmd.args.push("Content-Type: application/json")
+    cmd.args.push("--data-binary")
+    cmd.args.push("@$tmp_req")
+    cmd.args.push("${base_url}/api/sessions")
+
+    let res = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, .. } => fail EngineError { detail: "curl I/O error ($kind)" }
+        std.sys.Nonzero { .. } => fail EngineError { detail: "MLX service unreachable at $base_url" }
+    }
+    let body = res.stdout
+    let rid = cursor_str(body, "id")
+    if rid.is_empty() {
+        let err = cursor_str(body, "error")
+        let detail = if err.is_empty() { "MLX rejected request: $body" } else { err }
+        fail EngineError { detail }
+    }
+    move rid
+}
+
+@derive(std.Json)
+priv struct MlxMetaObj {
+    bpm: u32 = 0
+    keyscale: str = ""
+    duration: u32 = 0
+    language: str = ""
+}
+
+@derive(std.Json)
+priv struct MlxEventObj {
+    seq: u64 = 0
+    event: str = ""
+    stage: str = ""
+    text: str = ""
+    message: str = ""
+    end: u64 = 0
+    metadata: Option<MlxMetaObj> = .None
+}
+
+@derive(std.Json)
+priv struct MlxEventsPage {
+    status: str = "running"
+    events: Vec<MlxEventObj> = []
+}
+
+/// Poll `GET /api/sessions/{id}/events?since=N` non-blockingly (1s timeout).
+pub fn mlx_poll_events(base_url: str, remote_id: str, since_seq: u64) -> MlxPollUpdate needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("--max-time")
+    cmd.args.push("2")
+    cmd.args.push("${base_url}/api/sessions/${remote_id}/events?since=${since_seq}")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(res) = out else { return MlxPollUpdate { ok: false, last_seq: since_seq } }
+    let body = res.stdout
+
+    let upd = MlxPollUpdate { ok: true, status: cursor_str(body, "status"), last_seq: since_seq }
+    if upd.status.is_empty() { upd.status = "running" }
+
+    let decoded: Option<MlxEventsPage> = try std.json.decode<MlxEventsPage>(body)
+    if decoded is .Some(page) {
+        upd.status = page.status
+        for ev in page.events {
+            if ev.seq > upd.last_seq { upd.last_seq = ev.seq }
+            match ev.event {
+                "metadata" => {
+                    upd.stage = "planning"
+                    if ev.metadata is .Some(m) {
+                        if m.bpm > 0 { upd.plan_bpm = m.bpm }
+                        if !m.keyscale.is_empty() { upd.plan_key = m.keyscale.clone() }
+                        if m.duration > 0 { upd.plan_duration = m.duration }
+                        if !m.language.is_empty() { upd.plan_lang = m.language.clone() }
+                    }
+                }
+                "abc" | "abc_final" => {
+                    upd.stage = "scoring"
+                    if !ev.text.is_empty() { upd.abc_text = ev.text.clone() }
+                }
+                "lm_progress" => {
+                    if !ev.stage.is_empty() { upd.stage = ev.stage.clone() }
+                }
+                "dit" | "decoder" => { upd.stage = "rendering" }
+                "audio" => {
+                    upd.stage = "streaming"
+                    if ev.end > 0 { upd.audio_ready_s = ev.end.to_f64() / 48000.0 }
+                }
+                "error" => {
+                    if !ev.message.is_empty() { upd.error_msg = ev.message.clone() }
+                }
+                _ => ()
+            }
+        }
+    }
+    move upd
+}
+
+/// Download rendered 48 kHz studio audio (`wav` or `flac`) from the local MLX daemon.
+pub fn mlx_download_audio(base_url: str, remote_id: str, fmt: str, out_path: str) -> u64
+    needs { std.sys.Fs, std.sys.Process }
+    fails { EngineError }
+{
+    ensure_parent(out_path)
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-fsS")
+    cmd.args.push("--max-time")
+    cmd.args.push("30")
+    cmd.args.push("-o")
+    cmd.args.push(out_path.clone())
+    cmd.args.push("${base_url}/api/sessions/${remote_id}/$fmt")
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, .. } => fail EngineError { detail: "curl I/O ($kind)" }
+        std.sys.Nonzero { .. } => fail EngineError { detail: "failed to fetch $fmt from MLX session $remote_id" }
+    }
+    let raw = std.sys.Fs.read(out_path) catch {
+        std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind reading $path" }
+    }
+    raw.len()
+}
+
+/// Decode a real 48 kHz stereo WAV on disk (from Flash MLX or macOS `say`) and update a song's
+/// waveform peaks, peak dBFS, duration, status, and cached audio path.
+pub fn Session.apply_real_wav(mut s: Session, song_id: str, wav_path: str, backend_tag: str) -> bool needs { std.sys.Fs } {
+    let .Some(idx) = s.find_index(song_id) else { return false }
+    let raw: Option<Vec<u8>> = try std.sys.Fs.read(wav_path)
+    let .Some(bytes) = raw else { return false }
+    let buf: Option<audio.Buffer> = if (try audio.decode_wav(bytes.view_of())) is .Ok(st) {
+        .Some(move st)
+    } else if (try audio.decode_wav_mono(bytes.view_of())) is .Ok(mo) {
+        let n = mo.samples.len()
+        let stereo = audio.Buffer.silent(mo.sample_rate, n)
+        for i in 0..n {
+            let v = mo.samples[i]
+            stereo.samples[i * 2] = v
+            stereo.samples[i * 2 + 1] = v
+        }
+        .Some(move stereo)
+    } else { .None }
+
+    let .Some(decoded) = buf else { return false }
+    let meters = music_audio.measure_audio(decoded)
+    let wf = music_audio.waveform_peaks(decoded, 72)
+    let sr = std.num.max(1u32, decoded.sample_rate).to_u64()
+    let dur_s = std.num.max(1u32, ((decoded.frames() + sr - 1) / sr).to_u32())
+    s.songs[idx].waveform = move wf
+    s.songs[idx].peak_db = meters.peak_db
+    s.songs[idx].plan.duration = dur_s
+    s.songs[idx].status = .Complete
+    s.songs[idx].backend_used = backend_tag.clone()
+    s.songs[idx].audio_wav_path = wav_path.clone()
+    true
+}

@@ -1,0 +1,8 @@
+# blood_music.studio — error type for ABC score & stem studio RPCs
+
+FailedKind = "io" | "invalid" | "not_found"
+
+Failed = {
+  kind:    FailedKind
+  detail?: str
+}

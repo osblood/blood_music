@@ -1,0 +1,12 @@
+# blood_music.studio — ABC score & multi-stem mixer RPCs
+
+service StudioService {
+  version:     "0.1.0"
+  description: "Edit and transpose ABC scores, adjust multi-stem mixer channels, and export separated stems."
+  auth:        enforced
+
+  studio_score_set(request: ScoreUpdate)         -> StudioSnapshot error: Failed @auth("music.studio")
+  studio_transpose(request: TransposeRequest)    -> StudioSnapshot error: Failed @auth("music.studio")
+  studio_stem_set(request: StemUpdate)           -> StudioSnapshot error: Failed @auth("music.studio")
+  studio_separate(request: StemSeparateRequest)  -> [str]          error: Failed @auth("music.studio")
+}

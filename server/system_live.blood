@@ -1,0 +1,11 @@
+/// Implementation of the `blood_music.system` OSchema domain.
+namespace music_server.system
+
+pub layer SystemApi.Live: SystemApi needs { rpcbin.Caller, music_server.Store, std.sys.Clock } {
+    fn ping() -> bool fails { rpcbin.Fault } { true }
+
+    fn health() -> Health fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        music_server.Store.health(music_server.now_seconds())
+    }
+}

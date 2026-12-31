@@ -1,0 +1,25 @@
+/// `hmusic_ui`: Blood Music native GPU desktop studio on PoraUI. Its headless server & CLI is `server/` (`hmusic`).
+Package {
+    name: "hmusic_ui"
+    entry: "hmusic_ui.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "music_core", source: .Path { path: "../lib/music_core" } }
+        Dep { name: "music_score", source: .Path { path: "../lib/music_score" } }
+        Dep { name: "music_audio", source: .Path { path: "../lib/music_audio" } }
+        Dep { name: "music_examples", source: .Path { path: "../lib/music_examples" } }
+        Dep { name: "music_engine", source: .Path { path: "../lib/music_engine" }, caps: [.Fs, .Env, .Process] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "audio", source: .Blood }
+        Dep { name: "poraui.core" }
+        Dep { name: "poraui.theme" }
+        Dep { name: "poraui" }
+        Dep { name: "poraui.scene" }
+        Dep { name: "poraui.capture", allow_ffi: true, caps: [.Env, .Fs, .Process, .Stdio] }
+        Dep { name: "rpcbin" }
+        Dep { name: "command_line" }
+        Dep { name: "ui_debug", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,13 @@
+Blood Music (`blood_music`)
+Copyright 2026 Hero / OurWorld
+
+This product is a native Blood port and re-architecture inspired by
+ACE Music V1 Flash (https://github.com/ACE-Music/ACE-Music-V1-Flash),
+licensed under the Apache License, Version 2.0.
+
+Upstream citation:
+  Junmin Gong, Junyan Jiang, Shengyuan Xu, Sen Wang, Yulin Song, Wenxiao Zhao,
+  Jing Guo, Ruibin Yuan. "ACE Music v1 Flash: Loop Is All You Need for SOTA
+  Music Generation" (arXiv:2612.40640, 2026).
+
+Built on Blood (https://blood-lang.org) and PoraUI (https://porabuild.com/poraui/blood).

@@ -1,0 +1,17 @@
+# blood_music.system — service health and readiness
+
+Health = {
+  version:      str
+  uptime_s:     u64
+  song_count:   u64
+  spin_count:   u64
+  commands_run: u64
+}
+
+service SystemService {
+  version:     "0.1.0"
+  description: "Liveness ping and runtime health summary for the headless blood_music RPC service."
+
+  ping()   -> bool   @auth(public)
+  health() -> Health @readonly
+}

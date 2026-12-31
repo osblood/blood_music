@@ -1,0 +1,8 @@
+/// `music_examples`: Curated ACE Music V1 Flash multilingual example prompts
+/// with language, family, style, and keyword filtering.
+Package {
+    name: "music_examples"
+    deps: [
+        Dep { name: "music_core", source: .Path { path: "../music_core" } }
+    ]
+}

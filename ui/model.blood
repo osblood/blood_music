@@ -1,0 +1,1012 @@
+/// Elm-style Model, Msg, and full interactive state reducer for Blood Music (`hmusic_ui`).
+/// Separate preserved drafts for Songs, Speech, and Sounds; multiline TextAreaState editors;
+/// real host TTS & non-blocking audio playback triggers; editable ABC score; 4-cover artwork gallery;
+/// scrollable Library & 200 Prompts; interactive Multi-Track Editor; and PoraUI Toasts.
+namespace hmusic_ui
+
+@derive(Copy, Eq)
+pub enum ModalKind {
+    None
+    GenerateOptions
+    ExportModal
+    Shortcuts
+}
+
+pub enum Msg {
+    TabNav { nav: poraui.Navigation }
+    ToggleTheme
+    OpenModal { modal: ModalKind }
+    CloseModal
+    DismissToast { key: str }
+    // Task & composer mode
+    SetTask { task: music_engine.TaskKind }
+    ToggleSimpleMode
+    ToggleInstrumental
+    ExpandSimple
+    RandomExample
+    SavePromptToMine
+    SetBatchCount { delta: i32 }
+    // Song draft
+    SetTitle { text: str }
+    EditCaption { change: ui.FieldChange }
+    EditLyrics { change: ui.FieldChange }
+    SetDuration { val: f64 }
+    SetBpm { val: f64 }
+    SetPasses { passes: u32 }
+    SetOutputMode { mode: music_core.OutputMode }
+    ToggleStream
+    // Speech draft (preserved separately!)
+    SetSpeechTitle { text: str }
+    EditSpeechText { change: ui.FieldChange }
+    SetSpeechVoice { voice: music_audio.VoicePreset }
+    SetSpeechLang { lang: str }
+    SetSpeechSpeed { speed: f64 }
+    // Sound SFX draft (preserved separately!)
+    SetSfxTitle { text: str }
+    EditSfxDesc { change: ui.FieldChange }
+    SetSfxDuration { val: f64 }
+    PickSfxPreset { title: str, desc: str }
+    // Generation
+    PreviewPlan
+    GeneratePrimary
+    ClearDraft
+    // Song library & editing
+    SelectSong { id: str }
+    DeleteSong { id: str }
+    ToggleLike
+    ReuseInputs
+    RetakeSong
+    RewriteSong
+    InsertSong
+    CutSong
+    VarySong
+    RemixSong
+    CoverSong
+    // Studio
+    EditStudioAbc { change: ui.FieldChange }
+    ApplyStudioAbc
+    TransposeScore { semitones: i32 }
+    SetVocalVoice { voice: music_audio.VoicePreset }
+    SaveMixAsSong
+    StemToggleMute { idx: u64 }
+    StemToggleSolo { idx: u64 }
+    StemSetGain { idx: u64, gain_db: f64 }
+    // Spin
+    SpinToggle { idx: u64 }
+    SpinLoadDisc { id: str }
+    SpinSaveDisc
+    SpinSetRhythm { rhythm: str }
+    SpinNext
+    SpinSetBpm { bpm: u32 }
+    // Visuals & 4-Cover Artwork Gallery
+    SetVideoTheme { theme: music_audio.VideoTheme }
+    SetVideoAspect { aspect: str }
+    SetArtworkStyle { style: str }
+    DrawFourCovers
+    PickCoverCandidate { idx: u64 }
+    // Multi-track Editor
+    EditorSplit
+    EditorAddClip
+    EditorPopClip
+    EditorNudgePlayhead { delta_s: f64 }
+    EditorToggleTrackMute { idx: u64 }
+    EditorSetTransition { tr: str }
+    EditorSetEffect { fx: str }
+    EditorNormalize
+    // Prompts (200 Examples + Mine + Pagination)
+    TogglePromptsMine
+    PromptQuery { text: str }
+    PromptFamily { family: str }
+    PromptLang { lang: str }
+    PromptPage { delta: i32 }
+    LoadExample { id: str }
+    GenerateExample { id: str }
+    LoadSavedPrompt { id: str }
+    // Player
+    TogglePlay
+    Seek { ratio: f64 }
+    SetVolume { vol: f64 }
+    PrevTrack
+    NextTrack
+    // Settings & AI Model Management
+    SetBackend { kind: music_core.BackendKind }
+    SetPrecision { prec: music_core.Precision }
+    ToggleDspark
+    OpenModelsTab
+    DownloadMlxModels
+    StartMlxEngine
+    StopMlxEngine
+    RefreshModelStatus
+    RequestExport { kind: str }
+}
+
+pub struct Model {
+    pub theme: poraui.theme.Theme
+    pub dark: bool = true
+    pub session: music_engine.Session
+    pub host_caps: music_engine.HostMediaCaps = music_engine.HostMediaCaps {}
+    /// 0=Create, 1=Studio, 2=Spin, 3=Visuals, 4=Editor, 5=Prompts, 6=Settings
+    pub active_tab: u64 = 0
+    pub modal: ModalKind = .None
+
+    // Active task
+    pub task_kind: music_engine.TaskKind = .Song
+    pub simple_mode: bool = false
+    pub instrumental_only: bool = false
+    pub batch_count: u32 = 1
+
+    // Song draft (multiline TextAreaState!)
+    pub draft_title: str = "Midnight Saxophone"
+    pub caption_area: poraui.TextAreaState = poraui.TextAreaState.new("Warm Tokyo City Pop with shimmering Fender Rhodes, slap bass, alto saxophone solo, breezy female vocal, 116 BPM")
+    pub lyrics_area: poraui.TextAreaState = poraui.TextAreaState.new("[Intro - Rhodes & Saxophone]\n\n[Verse 1]\nNeon reflections across the harbor glass\nEvery rhythm lifting as the midnight trains pass\n\n[Chorus]\nKeep the vinyl spinning till the morning light\nChasing golden melodies throughout the night")
+    pub draft_duration: f64 = 36.0
+    pub draft_bpm: f64 = 116.0
+    pub draft_key: str = "F major"
+    pub draft_passes: u32 = 2
+    pub draft_output: music_core.OutputMode = .ScoreAndAudio
+    pub draft_stream: bool = true
+    pub draft_seed: u64 = 42
+    pub previewed_plan: Option<music_core.SongPlan> = .None
+
+    // Speech draft (preserved independently from Songs & Sounds!)
+    pub speech_title: str = "Studio Welcome"
+    pub speech_area: poraui.TextAreaState = poraui.TextAreaState.new("Welcome to Blood Music. This speech is synthesized locally at 48 kilohertz with zero cloud latency.")
+    pub speech_voice: music_audio.VoicePreset = .FemaleSoprano
+    pub speech_lang: str = "en"
+    pub speech_speed: f64 = 1.0
+
+    // Sound Effects (SFX) draft (preserved independently!)
+    pub sfx_title: str = "Harbor Rainstorm"
+    pub sfx_area: poraui.TextAreaState = poraui.TextAreaState.new("Steady rainstorm on harbor glass with distant rolling thunder")
+    pub sfx_duration: f64 = 5.0
+
+    // Editable Studio ABC score
+    pub studio_abc_area: poraui.TextAreaState = poraui.TextAreaState.new("")
+
+    // Visuals & 4-cover artwork gallery state
+    pub video_theme: music_audio.VideoTheme = .SpectrumHorizon
+    pub video_aspect: str = "16:9"
+    pub cover_gallery_seed: u64 = 100
+
+    // Prompts browser filters & pagination
+    pub prompts_mine: bool = false
+    pub prompt_query: str = ""
+    pub prompt_family: str = "All"
+    pub prompt_lang: str = "All"
+    pub prompt_page: u64 = 0
+
+    // Playback state
+    pub playing: bool = false
+    pub play_pos_s: f64 = 11.4
+    pub volume: f64 = 0.85
+    pub play_trigger: bool = false
+    pub stop_trigger: bool = false
+
+    // Pending host operations (real TTS synthesis, Flash MLX generation, model downloads, disk export)
+    pub mlx_info: music_engine.MlxServiceInfo = music_engine.MlxServiceInfo {}
+    pub model_status: music_engine.ModelInstallStatus = music_engine.ModelInstallStatus {}
+    pub pending_mlx_download: bool = false
+    pub pending_mlx_start: bool = false
+    pub pending_mlx_stop: bool = false
+    pub pending_mlx_refresh: bool = false
+    pub pending_mlx_submit_id: str = ""
+    pub active_mlx_song_id: str = ""
+    pub active_mlx_remote_id: str = ""
+    pub active_mlx_seq: u64 = 0
+    pub mlx_stage_text: str = ""
+    pub pending_speech_id: str = ""
+    pub pending_export: str = ""
+    pub status_msg: str = "Ready — ACE Music V1 Flash (32L, 2 passes, 200 examples)"
+    pub toasts: Vec<poraui.Toast> = []
+    pub toast_seq: u64 = 1
+
+    // GPU texture handles
+    pub cover_tex: ui.ImageId = ui.ImageId.none()
+    pub wave_tex: ui.ImageId = ui.ImageId.none()
+    pub roll_tex: ui.ImageId = ui.ImageId.none()
+    pub spin_tex: ui.ImageId = ui.ImageId.none()
+    pub video_tex: ui.ImageId = ui.ImageId.none()
+    pub cand_tex_0: ui.ImageId = ui.ImageId.none()
+    pub cand_tex_1: ui.ImageId = ui.ImageId.none()
+    pub cand_tex_2: ui.ImageId = ui.ImageId.none()
+    pub cand_tex_3: ui.ImageId = ui.ImageId.none()
+    pub stale_tex: Vec<ui.ImageId> = []
+    pub tex_dirty: bool = true
+}
+
+pub fn Model.from_session(move session: music_engine.Session, dark: bool) -> Model {
+    let m = Model {
+        theme: make_theme(dark)
+        dark
+        session: move session
+    }
+    let cur = m.current_song()
+    m.studio_abc_area = poraui.TextAreaState.new(cur.abc_score)
+    move m
+}
+
+pub fn Model.current_song(s: Model) -> music_engine.SongRecord {
+    if s.session.get_song("") is .Some(r) { return move r }
+    if s.session.songs.len() > 0 { return s.session.songs[0].clone() }
+    music_engine.SongRecord {
+        id: "empty"
+        title: "No Song Selected"
+        caption: "Describe a song and press Generate"
+        lyrics: "[Instrumental]"
+    }
+}
+
+pub fn Model.push_toast(mut s: Model, title: str, detail: str, color: poraui.core.Color = .Success) {
+    s.toast_seq += 1
+    let key = "toast_${s.toast_seq}"
+    s.toasts.push(poraui.Toast {
+        key
+        title: title.clone()
+        detail: detail.clone()
+        color
+    })
+    if s.toasts.len() > 3 {
+        let trimmed: Vec<poraui.Toast> = []
+        for i in 1..s.toasts.len() { trimmed.push(s.toasts[i].clone()) }
+        s.toasts = move trimmed
+    }
+    s.status_msg = "$title — $detail"
+}
+
+pub fn Model.sync_studio_abc(mut s: Model) {
+    let cur = s.current_song()
+    s.studio_abc_area = poraui.TextAreaState.new(cur.abc_score)
+}
+
+pub fn Model.build_draft_opts(s: Model) -> music_core.GenerationOptions {
+    music_core.GenerationOptions {
+        model: s.session.backend.active_model
+        backend: s.session.backend.active_backend
+        output_mode: s.draft_output
+        duration_s: std.num.clamp(std.f64.round(s.draft_duration).to_u32(), 8u32, 600u32)
+        seed: s.draft_seed
+        passes: s.draft_passes
+        stream: s.draft_stream
+        bpm_override: std.f64.round(s.draft_bpm).to_u32()
+        key_override: s.draft_key.clone()
+    }
+}
+
+pub fn handle_msg(mut s: Model, msg: Msg) {
+    match msg {
+        .TabNav { nav } => {
+            s.active_tab = nav.index
+            if s.active_tab == 1 { s.sync_studio_abc() }
+            s.tex_dirty = true
+        }
+        .ToggleTheme => {
+            s.dark = !s.dark
+            s.theme = make_theme(s.dark)
+            s.tex_dirty = true
+        }
+        .OpenModal { modal } => s.modal = modal
+        .CloseModal => s.modal = .None
+        .DismissToast { key } => {
+            let next: Vec<poraui.Toast> = []
+            for t in s.toasts {
+                if t.key != key { next.push(t.clone()) }
+            }
+            s.toasts = move next
+        }
+        .SetTask { task } => {
+            s.task_kind = task
+            match task {
+                .Song => s.status_msg = "Task: Songs (ACE Music V1 Flash)"
+                .Speech => s.status_msg = "Task: Speech (48 kHz local voice synthesis)"
+                .Sound => s.status_msg = "Task: Sounds (48 kHz stereo SFX)"
+            }
+        }
+        .ToggleSimpleMode => s.simple_mode = !s.simple_mode
+        .ToggleInstrumental => {
+            s.instrumental_only = !s.instrumental_only
+            if s.instrumental_only { s.lyrics_area = poraui.TextAreaState.new("[Instrumental]") }
+        }
+        .ExpandSimple => {
+            let raw_cap = s.caption_area.value().to_owned()
+            let (cap, lyr) = music_engine.expand_simple_idea(raw_cap, s.instrumental_only)
+            s.caption_area = poraui.TextAreaState.new(cap)
+            s.lyrics_area = poraui.TextAreaState.new(lyr)
+            s.simple_mode = false
+            s.push_toast("Expanded Prompt", "Generated full description and Verse/Chorus lyrics")
+        }
+        .RandomExample => {
+            s.draft_seed += 23
+            let ex = music_examples.random_example(s.draft_seed)
+            s.task_kind = .Song
+            s.draft_title = ex.title.clone()
+            s.caption_area = poraui.TextAreaState.new(ex.caption.clone())
+            s.lyrics_area = poraui.TextAreaState.new(ex.lyrics.clone())
+            s.draft_bpm = ex.bpm.to_f64()
+            s.draft_key = ex.keyscale.clone()
+            s.push_toast("Example #${ex.id}", "${ex.title} [${ex.language}] · ${ex.family}")
+        }
+        .SavePromptToMine => {
+            let cap = s.caption_area.value().to_owned()
+            let lyr = s.lyrics_area.value().to_owned()
+            let p = s.session.save_prompt(s.draft_title, cap, lyr, "${s.draft_key}, ${std.f64.round(s.draft_bpm).to_u32()} BPM")
+            s.push_toast("Prompt Saved", "'${p.title}' added to Prompts -> Mine")
+        }
+        .SetBatchCount { delta } => {
+            let cur = s.batch_count.to_i32() + delta
+            s.batch_count = std.num.clamp(cur, 1i32, 4i32).to_u32()
+        }
+        .SetTitle { text } => s.draft_title = text.clone()
+        .EditCaption { change } => { let _ = s.caption_area.apply(change) }
+        .EditLyrics { change } => { let _ = s.lyrics_area.apply(change) }
+        .SetDuration { val } => s.draft_duration = std.num.clamp(val, 4.0, 300.0)
+        .SetBpm { val } => s.draft_bpm = std.num.clamp(val, 50.0, 200.0)
+        .SetPasses { passes } => {
+            let p = std.num.clamp(passes, 1u32, 3u32)
+            s.draft_passes = p
+            s.session.backend.transformer.passes = p
+            s.status_msg = "Looped LM depth: ${s.session.backend.transformer.effective_layers()} effective layers ($p passes)"
+        }
+        .SetOutputMode { mode } => s.draft_output = mode
+        .ToggleStream => s.draft_stream = !s.draft_stream
+        // Speech draft handlers
+        .SetSpeechTitle { text } => s.speech_title = text.clone()
+        .EditSpeechText { change } => { let _ = s.speech_area.apply(change) }
+        .SetSpeechVoice { voice } => s.speech_voice = voice
+        .SetSpeechLang { lang } => s.speech_lang = lang.clone()
+        .SetSpeechSpeed { speed } => s.speech_speed = std.num.clamp(speed, 0.6, 1.8)
+        // SFX draft handlers
+        .SetSfxTitle { text } => s.sfx_title = text.clone()
+        .EditSfxDesc { change } => { let _ = s.sfx_area.apply(change) }
+        .SetSfxDuration { val } => s.sfx_duration = std.num.clamp(val, 1.0, 16.0)
+        .PickSfxPreset { title, desc } => {
+            s.sfx_title = title.clone()
+            s.sfx_area = poraui.TextAreaState.new(desc.clone())
+        }
+        .PreviewPlan => {
+            let opts = s.build_draft_opts()
+            let raw_cap = s.caption_area.value().to_owned()
+            let raw_lyr = s.lyrics_area.value().to_owned()
+            let cap = if s.simple_mode { music_engine.expand_simple_idea(raw_cap, s.instrumental_only).0 } else { move raw_cap }
+            let p = s.session.preview_plan(cap, raw_lyr, opts) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Plan Error", detail, .Danger); return }
+            }
+            s.status_msg = "Plan ready: ${p.bpm} BPM · ${p.keyscale} · ${p.duration}s · ${p.language}"
+            s.previewed_plan = .Some(move p)
+        }
+        .GeneratePrimary => {
+            s.draft_seed += 17
+            match s.task_kind {
+                .Speech => {
+                    let sp_text = s.speech_area.value().to_owned()
+                    let rec = s.session.generate_speech(s.speech_title, sp_text, s.speech_voice, s.speech_lang, s.speech_speed) catch {
+                        music_engine.EngineError { detail } => { s.push_toast("Speech Error", detail, .Danger); return }
+                    }
+                    // Queue host native TTS upgrade (`say` / `htts`) + automatic playback in the live loop!
+                    s.pending_speech_id = rec.id.clone()
+                    s.play_pos_s = 0.0
+                    s.tex_dirty = true
+                    s.push_toast("Speech Created", "${rec.title} (${s.speech_voice.label()}, ${s.speech_lang})")
+                }
+                .Sound => {
+                    let desc = s.sfx_area.value().to_owned()
+                    let dur = std.num.clamp(std.f64.round(s.sfx_duration).to_u32(), 1u32, 16u32)
+                    let rec = s.session.generate_sfx(s.sfx_title, desc, dur, s.draft_seed) catch {
+                        music_engine.EngineError { detail } => { s.push_toast("SFX Error", detail, .Danger); return }
+                    }
+                    s.play_pos_s = 0.0
+                    s.playing = true
+                    s.play_trigger = true
+                    s.tex_dirty = true
+                    s.push_toast("SFX Generated", "${rec.title} (${dur}s, 48 kHz stereo)")
+                }
+                .Song => {
+                    let cap = s.caption_area.value().to_owned()
+                    let lyr = if s.instrumental_only { "[Instrumental]" } else { s.lyrics_area.value().to_owned() }
+                    if s.simple_mode {
+                        let (ec, el) = music_engine.expand_simple_idea(cap, s.instrumental_only)
+                        cap = ec
+                        lyr = el
+                    }
+                    let opts = s.build_draft_opts()
+                    let recs = s.session.generate_batch(s.batch_count, s.draft_title, cap, lyr, opts) catch {
+                        music_engine.EngineError { detail } => { s.push_toast("Generate Error", detail, .Danger); return }
+                    }
+                    s.play_pos_s = 0.0
+                    s.sync_studio_abc()
+                    s.tex_dirty = true
+                    if recs.len() > 0 {
+                        let last = recs[recs.len() - 1].clone()
+                        if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                            if s.session.find_index(last.id) is .Some(idx) {
+                                s.session.songs[idx].status = .Generating
+                                s.session.songs[idx].backend_used = "flash_mlx"
+                            }
+                            s.pending_mlx_submit_id = last.id.clone()
+                            s.mlx_stage_text = "Submitting to Apple MLX..."
+                            s.push_toast("Generating on M5 Max MLX", "${last.title} — Looped Qwen3.5 2B + DiT streaming...")
+                        } else {
+                            s.playing = true
+                            s.play_trigger = true
+                            s.push_toast("Song Ready (CPU Synth)", "${last.title} — Start MLX for real AI vocals")
+                        }
+                    }
+                }
+            }
+        }
+        .ClearDraft => {
+            match s.task_kind {
+                .Song => {
+                    s.draft_title = ""
+                    s.caption_area = poraui.TextAreaState.new("")
+                    s.lyrics_area = poraui.TextAreaState.new("")
+                    s.previewed_plan = .None
+                }
+                .Speech => {
+                    s.speech_title = ""
+                    s.speech_area = poraui.TextAreaState.new("")
+                }
+                .Sound => {
+                    s.sfx_title = ""
+                    s.sfx_area = poraui.TextAreaState.new("")
+                }
+            }
+        }
+        .SelectSong { id } => {
+            s.session.selected_id = id.clone()
+            s.play_pos_s = 0.0
+            s.stop_trigger = true
+            s.playing = false
+            s.sync_studio_abc()
+            s.tex_dirty = true
+            if s.session.get_song(id) is .Some(rec) {
+                s.session.editor = music_engine.EditorProject.from_song(rec)
+            }
+        }
+        .DeleteSong { id } => {
+            if s.session.delete_song(id) {
+                s.stop_trigger = true
+                s.playing = false
+                s.sync_studio_abc()
+                s.tex_dirty = true
+                s.push_toast("Deleted", "Removed track from library", .Default)
+            }
+        }
+        .ToggleLike => {
+            let cur = s.current_song()
+            let next_like: i32 = if cur.liked > 0 { 0 } else { 1 }
+            let _ = s.session.set_liked(cur.id, next_like)
+            s.status_msg = if next_like > 0 { "Liked '${cur.title}'" } else { "Cleared like" }
+        }
+        .ReuseInputs => {
+            let cur = s.current_song()
+            s.task_kind = cur.task_kind
+            match cur.task_kind {
+                .Speech => {
+                    s.speech_title = cur.title.clone()
+                    s.speech_area = poraui.TextAreaState.new(cur.lyrics.clone())
+                    s.speech_voice = cur.voice_preset
+                }
+                .Sound => {
+                    s.sfx_title = cur.title.clone()
+                    s.sfx_area = poraui.TextAreaState.new(cur.caption.clone())
+                    s.sfx_duration = cur.plan.duration.to_f64()
+                }
+                .Song => {
+                    s.draft_title = cur.title.clone()
+                    s.caption_area = poraui.TextAreaState.new(cur.caption.clone())
+                    s.lyrics_area = poraui.TextAreaState.new(cur.lyrics.clone())
+                    s.draft_bpm = std.num.max(60u32, cur.plan.bpm).to_f64()
+                    s.draft_key = cur.plan.keyscale.clone()
+                    s.draft_duration = cur.plan.duration.to_f64()
+                }
+            }
+            s.active_tab = 0
+            s.push_toast("Inputs Reused", "Loaded '${cur.title}' back into composer")
+        }
+        .RetakeSong => {
+            let cur = s.current_song()
+            let rec = s.session.retake_song(cur.id, cur.plan.duration / 2, 0) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Retake Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc(); s.tex_dirty = true
+            s.push_toast("Retake Ready", rec.title)
+        }
+        .RewriteSong => {
+            let cur = s.current_song()
+            let rec = s.session.replace_section(cur.id, 8, 16, 0) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Rewrite Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc(); s.tex_dirty = true
+            s.push_toast("Section Rewritten", rec.title)
+        }
+        .InsertSong => {
+            let cur = s.current_song()
+            let rec = s.session.insert_section(cur.id, 12, 8) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Insert Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc(); s.tex_dirty = true
+            s.push_toast("Section Inserted", rec.title)
+        }
+        .CutSong => {
+            let cur = s.current_song()
+            let rec = s.session.cut_section(cur.id, 8, 14) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Cut Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc(); s.tex_dirty = true
+            s.push_toast("Section Cut", rec.title)
+        }
+        .VarySong => {
+            let cur = s.current_song()
+            let rec = s.session.vary_song(cur.id, 0.5) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Vary Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc(); s.tex_dirty = true
+            s.push_toast("Variation Ready", rec.title)
+        }
+        .RemixSong => {
+            let cur = s.current_song()
+            let rec = s.session.remix_song(cur.id, "Deep house sunset groove", 124, false) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Remix Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc(); s.tex_dirty = true
+            s.push_toast("Remix Ready", rec.title)
+        }
+        .CoverSong => {
+            let cur = s.current_song()
+            let rec = s.session.cover_song(cur.id, "Acoustic unplugged studio cover", "") catch {
+                music_engine.EngineError { detail } => { s.push_toast("Cover Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc(); s.tex_dirty = true
+            s.push_toast("Cover Ready", rec.title)
+        }
+        .EditStudioAbc { change } => { let _ = s.studio_abc_area.apply(change) }
+        .ApplyStudioAbc => {
+            let cur = s.current_song()
+            let edited = s.studio_abc_area.value().to_owned()
+            let rec = s.session.update_score(cur.id, edited) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Score Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc()
+            s.tex_dirty = true
+            s.push_toast("ABC Applied", "${rec.plan.keyscale} · ${rec.plan.bpm} BPM — Piano Roll updated")
+        }
+        .TransposeScore { semitones } => {
+            let cur = s.current_song()
+            let rec = s.session.transpose_song(cur.id, semitones) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Transpose Error", detail, .Danger); return }
+            }
+            s.sync_studio_abc()
+            s.tex_dirty = true
+            s.push_toast("Transposed", "${rec.title} -> ${rec.plan.keyscale}")
+        }
+        .SetVocalVoice { voice } => {
+            let cur = s.current_song()
+            let _ = s.session.set_vocal_voice(cur.id, voice, cur.vocal_pitch_shift) catch {
+                music_engine.EngineError { detail } => { s.status_msg = detail; return }
+            }
+            s.push_toast("Voice Converted", "Vocal timbre set to ${voice.label()}")
+        }
+        .SaveMixAsSong => {
+            let cur = s.current_song()
+            let rec = s.session.save_mix_as_song(cur.id) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Mix Error", detail, .Danger); return }
+            }
+            s.tex_dirty = true
+            s.push_toast("Mix Saved", "Added '${rec.title}' to Library")
+        }
+        .StemToggleMute { idx } => {
+            let cur = s.current_song()
+            if idx < cur.stems.len() {
+                let st = cur.stems[idx].clone()
+                let _ = s.session.update_stem(cur.id, idx, st.gain_db, st.pan, !st.muted, st.solo) catch {
+                    music_engine.EngineError { detail } => { s.status_msg = detail; return }
+                }
+                s.tex_dirty = true
+            }
+        }
+        .StemToggleSolo { idx } => {
+            let cur = s.current_song()
+            if idx < cur.stems.len() {
+                let st = cur.stems[idx].clone()
+                let _ = s.session.update_stem(cur.id, idx, st.gain_db, st.pan, st.muted, !st.solo) catch {
+                    music_engine.EngineError { detail } => { s.status_msg = detail; return }
+                }
+                s.tex_dirty = true
+            }
+        }
+        .StemSetGain { idx, gain_db } => {
+            let cur = s.current_song()
+            if idx < cur.stems.len() {
+                let st = cur.stems[idx].clone()
+                let _ = s.session.update_stem(cur.id, idx, gain_db, st.pan, st.muted, st.solo) catch {
+                    music_engine.EngineError { detail } => { s.status_msg = detail; return }
+                }
+                s.tex_dirty = true
+            }
+        }
+        .SpinToggle { idx } => {
+            let _ = s.session.spin_toggle(idx)
+            s.tex_dirty = true
+        }
+        .SpinLoadDisc { id } => {
+            if s.session.spin_load_disc(id) {
+                s.tex_dirty = true
+                s.push_toast("Spin Disc Loaded", "Mix ingredients updated ($id)")
+            }
+        }
+        .SpinSaveDisc => {
+            let d = s.session.spin_save_disc("")
+            s.push_toast("Disc Saved", "Saved '${d.name}' (${d.bpm} BPM)")
+        }
+        .SpinSetRhythm { rhythm } => s.session.spin.rhythm = rhythm.clone()
+        .SpinNext => {
+            let rec = s.session.spin_next() catch {
+                music_engine.EngineError { detail } => { s.push_toast("Spin Error", detail, .Danger); return }
+            }
+            s.play_pos_s = 0.0
+            s.sync_studio_abc()
+            s.tex_dirty = true
+            if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                if s.session.find_index(rec.id) is .Some(idx) {
+                    s.session.songs[idx].status = .Generating
+                    s.session.songs[idx].backend_used = "flash_mlx"
+                }
+                s.pending_mlx_submit_id = rec.id.clone()
+                s.mlx_stage_text = "Spinning on Apple MLX..."
+                s.push_toast("Spin Generating (MLX)", "${rec.title} (${rec.plan.bpm} BPM)")
+            } else {
+                s.playing = true
+                s.play_trigger = true
+                s.push_toast("Spin Playing", "${rec.title} (${rec.plan.bpm} BPM)")
+            }
+        }
+        .SpinSetBpm { bpm } => s.session.spin.target_bpm = std.num.clamp(bpm, 60u32, 180u32)
+        .SetVideoTheme { theme } => {
+            s.video_theme = theme
+            s.session.editor.video_theme = theme
+            s.tex_dirty = true
+            s.status_msg = "Music video theme: ${theme.label()}"
+        }
+        .SetVideoAspect { aspect } => {
+            s.video_aspect = aspect.clone()
+            s.session.editor.aspect = aspect.clone()
+            s.status_msg = "Video aspect ratio: $aspect"
+        }
+        .SetArtworkStyle { style } => {
+            if s.session.find_index(s.session.selected_id) is .Some(idx) {
+                s.session.songs[idx].artwork_style = style.clone()
+                s.tex_dirty = true
+                s.status_msg = "Artwork style: $style"
+            }
+        }
+        .DrawFourCovers => {
+            s.cover_gallery_seed += 41
+            s.tex_dirty = true
+            s.push_toast("Drew 4 Covers", "Click any candidate artwork to apply as album cover")
+        }
+        .PickCoverCandidate { idx } => {
+            if s.session.find_index(s.session.selected_id) is .Some(si) {
+                let styles: Vec<str> = ["City Pop Neon", "Golden Jazz", "Crimson Rock", "Nordic Ambient"]
+                s.session.songs[si].options.seed = s.cover_gallery_seed + idx * 13
+                if idx < styles.len() { s.session.songs[si].artwork_style = styles[idx].clone() }
+                s.tex_dirty = true
+                s.push_toast("Cover Updated", "Applied cover candidate #${idx + 1}")
+            }
+        }
+        .EditorSplit => {
+            if s.session.editor.split_at_playhead(0) {
+                s.push_toast("Clip Split", "Split visual clip at ${s.session.editor.playhead_s}s")
+            }
+        }
+        .EditorAddClip => {
+            let cur = s.current_song()
+            let _ = s.session.editor.add_clip(2, "${cur.title} (Take)", "audio", cur.id, 10.0)
+            s.status_msg = "Added clip to A1 timeline (${s.session.editor.total_clips()} total)"
+        }
+        .EditorPopClip => {
+            if s.session.editor.pop_clip(2) || s.session.editor.pop_clip(0) {
+                s.status_msg = "Removed clip (${s.session.editor.total_clips()} remaining)"
+            }
+        }
+        .EditorNudgePlayhead { delta_s } => {
+            s.session.editor.playhead_s = std.num.clamp(s.session.editor.playhead_s + delta_s, 0.0, 60.0)
+            s.play_pos_s = s.session.editor.playhead_s
+            s.tex_dirty = true
+        }
+        .EditorToggleTrackMute { idx } => { let _ = s.session.editor.toggle_track_mute(idx) }
+        .EditorSetTransition { tr } => {
+            s.session.editor.transition = tr.clone()
+            s.status_msg = "Editor transition: $tr"
+        }
+        .EditorSetEffect { fx } => {
+            s.session.editor.effect = fx.clone()
+            s.status_msg = "Editor visual effect: $fx"
+        }
+        .EditorNormalize => {
+            s.session.editor.loudness_normalized = !s.session.editor.loudness_normalized
+            s.status_msg = if s.session.editor.loudness_normalized { "Normalized track loudness (-14 LUFS)" } else { "Loudness normalization bypassed" }
+        }
+        .TogglePromptsMine => { s.prompts_mine = !s.prompts_mine; s.prompt_page = 0 }
+        .PromptQuery { text } => { s.prompt_query = text.clone(); s.prompt_page = 0 }
+        .PromptFamily { family } => { s.prompt_family = family.clone(); s.prompt_page = 0 }
+        .PromptLang { lang } => { s.prompt_lang = lang.clone(); s.prompt_page = 0 }
+        .PromptPage { delta } => {
+            let next = s.prompt_page.to_i64() + delta.to_i64()
+            s.prompt_page = std.num.clamp(next, 0i64, 15i64).to_u64()
+        }
+        .LoadExample { id } => {
+            if music_examples.find_example(id) is .Some(ex) {
+                s.task_kind = .Song
+                s.draft_title = ex.title.clone()
+                s.caption_area = poraui.TextAreaState.new(ex.caption.clone())
+                s.lyrics_area = poraui.TextAreaState.new(ex.lyrics.clone())
+                s.draft_bpm = ex.bpm.to_f64()
+                s.draft_key = ex.keyscale.clone()
+                s.active_tab = 0
+                s.push_toast("Loaded #${ex.id}", ex.title)
+            }
+        }
+        .GenerateExample { id } => {
+            if music_examples.find_example(id) is .Some(ex) {
+                s.task_kind = .Song
+                s.draft_title = ex.title.clone()
+                s.caption_area = poraui.TextAreaState.new(ex.caption.clone())
+                s.lyrics_area = poraui.TextAreaState.new(ex.lyrics.clone())
+                s.draft_bpm = ex.bpm.to_f64()
+                s.draft_key = ex.keyscale.clone()
+                let opts = s.build_draft_opts()
+                let rec = s.session.generate_song(ex.title, ex.caption, ex.lyrics, opts, "", "original") catch {
+                    music_engine.EngineError { detail } => { s.push_toast("Generate Error", detail, .Danger); return }
+                }
+                s.active_tab = 0
+                s.sync_studio_abc()
+                s.tex_dirty = true
+                if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                    if s.session.find_index(rec.id) is .Some(idx) {
+                        s.session.songs[idx].status = .Generating
+                        s.session.songs[idx].backend_used = "flash_mlx"
+                    }
+                    s.pending_mlx_submit_id = rec.id.clone()
+                    s.mlx_stage_text = "Generating #${ex.id} on Apple MLX..."
+                    s.push_toast("Generating #${ex.id} (MLX)", rec.title)
+                } else {
+                    s.playing = true
+                    s.play_trigger = true
+                    s.push_toast("Generated #${ex.id}", rec.title)
+                }
+            }
+        }
+        .LoadSavedPrompt { id } => {
+            for p in s.session.saved_prompts {
+                if p.id == id {
+                    s.task_kind = .Song
+                    s.draft_title = p.title.clone()
+                    s.caption_area = poraui.TextAreaState.new(p.caption.clone())
+                    s.lyrics_area = poraui.TextAreaState.new(p.lyrics.clone())
+                    s.active_tab = 0
+                    s.push_toast("Loaded Prompt", p.title)
+                    return
+                }
+            }
+        }
+        .TogglePlay => {
+            s.playing = !s.playing
+            if s.playing { s.play_trigger = true } else { s.stop_trigger = true }
+        }
+        .Seek { ratio } => {
+            let cur = s.current_song()
+            s.play_pos_s = std.num.clamp(ratio, 0.0, 1.0) * cur.plan.duration.to_f64()
+            s.tex_dirty = true
+            if s.playing { s.play_trigger = true }
+        }
+        .SetVolume { vol } => {
+            s.volume = std.num.clamp(vol, 0.0, 1.0)
+            if s.playing { s.play_trigger = true }
+        }
+        .PrevTrack => {
+            if s.session.songs.len() > 0 {
+                let idx = s.session.find_index(s.session.selected_id) ?? 0
+                let prev = if idx == 0 { s.session.songs.len() - 1 } else { idx - 1 }
+                s.session.selected_id = s.session.songs[prev].id.clone()
+                s.play_pos_s = 0.0
+                s.sync_studio_abc()
+                s.tex_dirty = true
+                if s.playing { s.play_trigger = true }
+            }
+        }
+        .NextTrack => {
+            if s.session.songs.len() > 0 {
+                let idx = s.session.find_index(s.session.selected_id) ?? 0
+                let next = (idx + 1) % s.session.songs.len()
+                s.session.selected_id = s.session.songs[next].id.clone()
+                s.play_pos_s = 0.0
+                s.sync_studio_abc()
+                s.tex_dirty = true
+                if s.playing { s.play_trigger = true }
+            }
+        }
+        .SetBackend { kind } => {
+            s.session.backend.active_backend = kind
+            s.push_toast("Backend Updated", kind.label(), .Default)
+        }
+        .SetPrecision { prec } => {
+            s.session.backend.transformer.precision = prec
+            s.push_toast("Precision Updated", prec.as_str(), .Default)
+        }
+        .ToggleDspark => {
+            s.session.backend.transformer.dspark_enabled = !s.session.backend.transformer.dspark_enabled
+            s.status_msg = if s.session.backend.transformer.dspark_enabled { "DSpark speculative draft enabled" } else { "DSpark speculative draft disabled" }
+        }
+        .OpenModelsTab => {
+            s.active_tab = 6
+            s.pending_mlx_refresh = true
+        }
+        .DownloadMlxModels => {
+            s.pending_mlx_download = true
+            s.model_status.downloading_now = true
+            s.push_toast("Downloading Flash MLX", "Downloading ~13 GB weights into ~/hero/var/blood_music/models...", .Warning)
+        }
+        .StartMlxEngine => {
+            s.pending_mlx_start = true
+            s.mlx_info.readiness = "warming"
+            s.session.backend.active_backend = .Mlx
+            s.push_toast("Starting Apple MLX", "Loading ACE Music V1 Flash weights into unified memory...", .Warning)
+        }
+        .StopMlxEngine => {
+            s.pending_mlx_stop = true
+            s.mlx_info.readiness = "offline"
+            s.push_toast("Stopping Apple MLX", "Releasing model memory...", .Default)
+        }
+        .RefreshModelStatus => {
+            s.pending_mlx_refresh = true
+            s.status_msg = "Refreshing local model & MLX engine status..."
+        }
+        .RequestExport { kind } => {
+            s.pending_export = kind.clone()
+            s.modal = .None
+            s.status_msg = "Exporting $kind..."
+        }
+    }
+}
+
+/// Upgrade a newly created Speech clip with real native host TTS (`say` / `htts`) and trigger playback.
+pub fn run_pending_speech_tts(mut s: Model) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if s.pending_speech_id.is_empty() { return false }
+    let sid = s.pending_speech_id.clone()
+    s.pending_speech_id = ""
+    let .Some(idx) = s.session.find_index(sid) else { return false }
+    let rec = s.session.songs[idx].clone()
+    let base_dir = if s.host_caps.exports_dir.is_empty() { "/tmp/blood_music_speech" } else { s.host_caps.exports_dir.clone() }
+    let wav_path = std.path.join(base_dir, "${rec.id}.wav")
+    if music_engine.synthesize_speech_host(rec.lyrics, rec.voice_preset, rec.plan.language, s.speech_speed, wav_path) is .Some(buf) {
+        let meters = music_audio.measure_audio(buf)
+        let wf = music_audio.waveform_peaks(buf, 72)
+        let sr = std.num.max(1u32, buf.sample_rate).to_u64()
+        let dur_s = std.num.max(1u32, ((buf.frames() + sr - 1) / sr).to_u32())
+        s.session.songs[idx].waveform = move wf
+        s.session.songs[idx].peak_db = meters.peak_db
+        s.session.songs[idx].plan.duration = dur_s
+        s.session.songs[idx].backend_used = "macos_say"
+        s.session.songs[idx].audio_wav_path = wav_path
+        s.tex_dirty = true
+        s.push_toast("Speech Ready (48 kHz)", "${rec.title} — ${dur_s}s via macOS neural voice")
+    }
+    s.playing = true
+    s.play_trigger = true
+    true
+}
+
+/// Execute any pending disk export, transcode (`mp3`/`m4a`/`opus`/`ogg`), open folder, or library save.
+pub fn run_pending_disk_op(mut s: Model) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if s.pending_export.is_empty() { return false }
+    let kind = s.pending_export.clone()
+    s.pending_export = ""
+    let cur = s.current_song()
+    let exp_dir = if s.host_caps.exports_dir.is_empty() { "/tmp/blood_music_exports" } else { s.host_caps.exports_dir.clone() }
+    let lib_path = if s.host_caps.library_path.is_empty() { "/tmp/blood_music_library.json" } else { s.host_caps.library_path.clone() }
+
+    match kind {
+        "open_models" => {
+            let mdir = if s.host_caps.models_dir.is_empty() { "/tmp/blood_music_models" } else { s.host_caps.models_dir.clone() }
+            std.sys.Fs.make_dir_all(mdir) catch {
+                std.sys.IoError { kind, .. } => { s.push_toast("Folder Error", "Could not create $mdir ($kind)", .Danger); return true }
+            }
+            let cmd = std.sys.command("sh")
+            cmd.args.push("-c")
+            cmd.args.push("(open '$mdir' 2>/dev/null || xdg-open '$mdir' 2>/dev/null) </dev/null >/dev/null 2>&1 &")
+            let _ = std.sys.Process.run(cmd) catch {
+                std.sys.IoError { kind, .. } => { s.push_toast("Open Error", "I/O ($kind)", .Danger); return true }
+                std.sys.Nonzero { .. } => { s.push_toast("Open Error", "Could not open folder", .Danger); return true }
+            }
+            s.push_toast("Opened Models Folder", mdir, .Default)
+        }
+        "open_exports" => {
+            std.sys.Fs.make_dir_all(exp_dir) catch {
+                std.sys.IoError { kind, .. } => { s.push_toast("Folder Error", "Could not create $exp_dir ($kind)", .Danger); return true }
+            }
+            let cmd = std.sys.command("sh")
+            cmd.args.push("-c")
+            cmd.args.push("(open '$exp_dir' 2>/dev/null || xdg-open '$exp_dir' 2>/dev/null) </dev/null >/dev/null 2>&1 &")
+            let _ = std.sys.Process.run(cmd) catch {
+                std.sys.IoError { kind, .. } => { s.push_toast("Open Error", "I/O ($kind)", .Danger); return true }
+                std.sys.Nonzero { .. } => { s.push_toast("Open Error", "Could not open folder", .Danger); return true }
+            }
+            s.push_toast("Opened Folder", exp_dir, .Default)
+        }
+        "flac" => {
+            let path = std.path.join(exp_dir, "${cur.id}.flac")
+            let n = s.session.export_audio(cur.id, path, "flac", 16) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Export Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported FLAC", "$path ($n bytes)")
+        }
+        "wav" => {
+            let path = std.path.join(exp_dir, "${cur.id}.wav")
+            let n = s.session.export_audio(cur.id, path, "wav", 16) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Export Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported WAV", "$path ($n bytes)")
+        }
+        "mp3" | "m4a" | "opus" | "ogg" => {
+            let tmp_wav = "/tmp/blood_music_transcode.wav"
+            let _ = s.session.export_audio(cur.id, tmp_wav, "wav", 16) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Export Failed", detail, .Danger); return true }
+            }
+            let out_p = std.path.join(exp_dir, "${cur.id}.$kind")
+            let n = music_engine.transcode_with_ffmpeg(tmp_wav, out_p) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Transcode Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported ${std.text.ascii_upper_str(kind)}", "$out_p ($n bytes)")
+        }
+        "stems" => {
+            let dir = std.path.join(exp_dir, "${cur.id}_stems")
+            let files = s.session.export_stems(cur.id, dir, 12) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Stems Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported ${files.len()} Stems", dir)
+        }
+        "midi" => {
+            let path = std.path.join(exp_dir, "${cur.id}.mid")
+            let n = s.session.export_midi(cur.id, path) catch {
+                music_engine.EngineError { detail } => { s.push_toast("MIDI Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported MIDI", "$path ($n bytes)")
+        }
+        "svg" => {
+            let path = std.path.join(exp_dir, "${cur.id}_staff.svg")
+            let n = s.session.export_staff_svg(cur.id, path) catch {
+                music_engine.EngineError { detail } => { s.push_toast("SVG Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported Staff SVG", "$path ($n bytes)")
+        }
+        "inputs" => {
+            let path = std.path.join(exp_dir, "${cur.id}_inputs.json")
+            let n = s.session.export_inputs_json(cur.id, path) catch {
+                music_engine.EngineError { detail } => { s.push_toast("JSON Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported Inputs JSON", "$path ($n bytes)")
+        }
+        "cover" => {
+            let path = std.path.join(exp_dir, "${cur.id}_cover.png")
+            let n = s.session.export_cover(cur.id, path, 480) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Cover Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported Cover PNG", "$path ($n bytes)")
+        }
+        "video" => {
+            let path = std.path.join(exp_dir, "${cur.id}_video.png")
+            let n = s.session.export_video_frame(cur.id, s.video_theme, s.video_aspect, path) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Video Frame Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Exported Video Frame", "$path ($n bytes)")
+        }
+        "save_lib" => {
+            let n = s.session.save_to_disk(lib_path) catch {
+                music_engine.EngineError { detail } => { s.push_toast("Save Failed", detail, .Danger); return true }
+            }
+            s.push_toast("Library Saved", "$lib_path ($n bytes)")
+        }
+        _ => ()
+    }
+    true
+}

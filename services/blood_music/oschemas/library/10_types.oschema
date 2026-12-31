@@ -1,0 +1,29 @@
+# blood_music.library — built-in example prompts and backend configuration
+
+ExampleFilter = {
+  query?:    str
+  language?: str
+  family?:   str
+}
+
+ExampleInfo = {
+  id:       str
+  title:    str
+  language: str
+  family:   str
+  style:    str
+  bpm:      u32
+  keyscale: str
+  caption:  str
+  lyrics:   str
+}
+
+BackendStatus = {
+  readiness:        str
+  active_backend:   str
+  active_model:     str
+  precision:        str
+  passes:           u32
+  effective_layers: u32
+  dspark_enabled:   bool
+}

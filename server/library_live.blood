@@ -1,0 +1,39 @@
+/// Implementation of the `blood_music.library` OSchema domain.
+namespace music_server.library
+
+pub layer LibraryApi.Live: LibraryApi needs { rpcbin.Caller, music_server.Store } {
+    fn examples_list(filter: ExampleFilter) -> std.Vec<ExampleInfo> fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let rows = music_examples.filter_examples(filter.query ?? "", filter.language ?? "", filter.family ?? "")
+        let out: Vec<ExampleInfo> = []
+        for ex in rows {
+            out.push(ExampleInfo {
+                id: ex.id.clone()
+                title: ex.title.clone()
+                language: ex.language.clone()
+                family: ex.family.clone()
+                style: ex.style.clone()
+                bpm: ex.bpm
+                keyscale: ex.keyscale.clone()
+                caption: ex.caption.clone()
+                lyrics: ex.lyrics.clone()
+            })
+        }
+        move out
+    }
+
+    fn backend_info() -> BackendStatus fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let b = s.backend.clone()
+        BackendStatus {
+            readiness: b.readiness
+            active_backend: b.active_backend.as_str()
+            active_model: b.active_model.as_str()
+            precision: b.transformer.precision.as_str()
+            passes: b.transformer.passes
+            effective_layers: b.transformer.effective_layers()
+            dspark_enabled: b.transformer.dspark_enabled
+        }
+    }
+}

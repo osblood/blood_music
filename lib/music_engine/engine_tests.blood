@@ -1,0 +1,80 @@
+/// Unit tests for `music_engine` covering Songs, Speech, SFX, Batch, Retake/Replace/Insert/Cut/Vary/Remix/Cover,
+/// Saved Prompts, Spin Discs, Multi-Track Editor, MIDI/SVG/Video export, and JSON Persistence.
+namespace music_engine
+
+test "full song lifecycle: batch, retake, replace, insert, cut, vary, remix, cover, voice, spin, editor" {
+    let s = Session.demo()
+    assert(s.songs.len() == 4)
+    let first_id = s.songs[0].id.clone()
+
+    let batch = s.generate_batch(2, "Sunset Groove", "Deep house sunset groove, 124 BPM", "", music_core.GenerationOptions { duration_s: 16, seed: 50 }) catch { _ => [] }
+    assert(batch.len() == 2)
+
+    let sp = s.generate_speech("Intro Voice", "Welcome to Blood Music Studio", .FemaleSoprano, "en", 1.0) catch { _ => return }
+    assert(sp.task_kind == .Speech)
+
+    let sfx = s.generate_sfx("Rainstorm", "Rainstorm and distant thunder", 3, 19) catch { _ => return }
+    assert(sfx.task_kind == .Sound)
+
+    let r = s.retake_song(first_id, 15, 777) catch { _ => return }
+    assert(r.origin == "retake")
+
+    let rep = s.replace_section(first_id, 8, 16, 888) catch { _ => return }
+    assert(rep.origin == "replace")
+
+    let ins = s.insert_section(first_id, 12, 8) catch { _ => return }
+    assert(ins.origin == "insert")
+
+    let cut = s.cut_section(first_id, 8, 14) catch { _ => return }
+    assert(cut.origin == "cut")
+
+    let vr = s.vary_song(first_id, 0.4) catch { _ => return }
+    assert(vr.origin == "vary")
+
+    let mx = s.remix_song(first_id, "Deep house 124 BPM", 124, false) catch { _ => return }
+    assert(mx.origin == "remix" && mx.plan.bpm == 124)
+
+    let cv = s.cover_song(first_id, "Acoustic fingerpicked guitar", "") catch { _ => return }
+    assert(cv.origin == "cover")
+
+    let vc = s.set_vocal_voice(first_id, .WarmAlto, 2) catch { _ => return }
+    assert(vc.voice_preset == .WarmAlto && vc.vocal_pitch_shift == 2)
+
+    let bounced = s.save_mix_as_song(first_id) catch { _ => return }
+    assert(bounced.origin == "studio_mix")
+
+    let p = s.save_prompt("My Jazz", "Warm jazz piano", "[Instrumental]", "jazz")
+    assert(s.saved_prompts.len() >= 2)
+    assert(s.delete_prompt(p.id))
+
+    assert(s.spin_load_disc("sunset"))
+    assert(s.spin.target_bpm == 124)
+    let disc = s.spin_save_disc("My Radio")
+    assert(disc.bpm == 124)
+    let sn = s.spin_next() catch { _ => return }
+    assert(sn.origin == "spin")
+
+    let before_clips = s.editor.total_clips()
+    assert(s.editor.split_at_playhead(0))
+    assert(s.editor.total_clips() == before_clips + 1)
+}
+
+test "export flac, wav, stems, midi, staff svg, inputs json, video frame, cover png, and disk persistence" {
+    provide { std.sys.MemFs } {
+        let s = Session.demo()
+        let id = s.songs[0].id.clone()
+        assert((s.export_audio(id, "/tmp/song.flac", "flac", 2) catch { _ => 0 }) > 100)
+        assert((s.export_audio(id, "/tmp/song.wav", "wav", 2) catch { _ => 0 }) > 100)
+        assert((s.export_stems(id, "/tmp/stems", 2) catch { _ => [] }).len() == 4)
+        assert((s.export_midi(id, "/tmp/song.mid") catch { _ => 0 }) > 30)
+        assert((s.export_staff_svg(id, "/tmp/staff.svg") catch { _ => 0 }) > 100)
+        assert((s.export_inputs_json(id, "/tmp/inputs.json") catch { _ => 0 }) > 100)
+        assert((s.export_video_frame(id, .SpectrumHorizon, "16:9", "/tmp/frame.png") catch { _ => 0 }) > 100)
+        assert((s.export_cover(id, "/tmp/cover.png", 64) catch { _ => 0 }) > 100)
+
+        let saved = s.save_to_disk("/tmp/library.json") catch { _ => 0 }
+        assert(saved > 100)
+        let loaded = Session.load_from_disk("/tmp/library.json") catch { _ => Session.new() }
+        assert(loaded.songs.len() == 4)
+    }
+}

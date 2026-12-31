@@ -1,0 +1,107 @@
+# blood_music.song — song generation, plan, retake, remix, cover, and export types
+
+SongSummary = {
+  id:           str
+  title:        str
+  caption:      str
+  status:       str
+  bpm:          u32
+  keyscale:     str
+  timesignature: str
+  duration_s:   u32
+  language:     str
+  origin:       str
+  version:      u32
+  parent_id:    str
+  backend_used: str
+  peak_db:      f64
+}
+
+SongDetail = {
+  summary:   SongSummary
+  lyrics:    str
+  abc_score: str
+  plan_yaml: str
+  stem_count: u64
+}
+
+SongPlanInfo = {
+  caption:       str
+  bpm:           u32
+  keyscale:      str
+  timesignature: str
+  duration:      u32
+  language:      str
+  yaml:          str
+}
+
+GenerateRequest = {
+  title?:       str
+  caption:      str
+  lyrics?:      str
+  duration_s?:  u32
+  seed?:        u64
+  passes?:      u32
+  output_mode?: str
+  bpm?:         u32
+  keyscale?:    str
+  language?:    str
+}
+
+RetakeRequest = {
+  song_id: str
+  at_s:    u32
+  seed?:   u64
+}
+
+ReplaceRequest = {
+  song_id: str
+  from_s:  u32
+  to_s:    u32
+  seed?:   u64
+}
+
+RemixRequest = {
+  song_id: str
+  style:   str
+  bpm?:    u32
+}
+
+CoverRequest = {
+  song_id:     str
+  description: str
+}
+
+ExportRequest = {
+  song_id:  str
+  out_path: str
+  format?:  str # flac | wav
+}
+
+ExportResult = {
+  song_id:  str
+  out_path: str
+  bytes:    u64
+}
+
+SpeechRequest = {
+  title?:    str
+  text:      str
+  voice?:    str
+  language?: str
+  speed?:    f64
+}
+
+SfxRequest = {
+  title?:       str
+  description:  str
+  duration_s?:  u32
+  seed?:        u64
+}
+
+VideoFrameRequest = {
+  song_id:  str
+  theme?:   str
+  aspect?:  str # 16:9 | 9:16 | 1:1
+  out_path: str
+}

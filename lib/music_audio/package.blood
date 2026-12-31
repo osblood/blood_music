@@ -1,0 +1,12 @@
+/// `music_audio`: 48 kHz stereo multi-stem synthesizer, stem mixer, DSP, metering,
+/// waveform/spectrum analysis, procedural album artwork, and WAV/FLAC encoding.
+Package {
+    name: "music_audio"
+    deps: [
+        Dep { name: "music_core", source: .Path { path: "../music_core" } }
+        Dep { name: "music_score", source: .Path { path: "../music_score" } }
+        Dep { name: "audio", source: .Blood }
+        Dep { name: "flac", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+}

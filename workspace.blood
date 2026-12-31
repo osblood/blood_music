@@ -1,0 +1,23 @@
+Workspace {
+    toolchain: "0.0.28"
+    members: [
+        "server",
+        "ui",
+        // Our own libraries: lib.own names them, and they are tracked in Git here.
+        "lib/music_core",
+        "lib/music_score",
+        "lib/music_audio",
+        "lib/music_examples",
+        "lib/music_engine",
+        // Shared libraries: `make libs` mirrors them from ../blood_lib and ../poraui.
+        "lib/rpcbin",
+        "lib/command_line",
+        "lib/ui_debug_api",
+        "lib/ui_debug",
+        "lib/poraui_core",
+        "lib/poraui_theme",
+        "lib/poraui",
+        "lib/poraui_scene",
+        "lib/poraui_capture",
+    ]
+}

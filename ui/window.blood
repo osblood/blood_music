@@ -1,0 +1,953 @@
+/// Native PoraUI GPU desktop studio layout for Blood Music (`hmusic_ui`).
+/// Multiline TextArea editors, separate preserved drafts for Songs/Speech/Sounds,
+/// scrollable Library with Delete, editable Studio ABC score, 4-Cover Artwork Gallery,
+/// paginated 200 Examples + Mine, interactive Multi-Track Editor, live Host diagnostics, and Toasts.
+namespace hmusic_ui
+
+priv fn fmt_mmss(secs: f64) -> str {
+    let s = std.num.max(0i64, std.f64.floor(secs).to_i64()).to_u64()
+    let m = s / 60
+    let rem = s % 60
+    if rem < 10 { "$m:0$rem" } else { "$m:$rem" }
+}
+
+priv fn draw_top_bar(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+    let tf = s.session.backend.transformer
+
+    v.row("topbar", ui.Box {
+        w: .Fill, h: .Fixed(44.0)
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0, specified: true }
+        gap: 6.0, align: .Center
+        style: v.style(ui.Style { bg: .Some(p.chrome), border: .Some(p.border), border_w: 1.0 })
+    }) { mut v =>
+        v.spacer("traffic_lights", .Fixed(window_buttons_spacer()), .Hug)
+        poraui.text(mut v, "brand", "Blood Music", t, poraui.Text { size: 13.5, face: ui.FACE_BOLD })
+        let chip_txt = if !s.active_mlx_remote_id.is_empty() {
+            s.mlx_stage_text.clone()
+        } else if s.mlx_info.readiness == "ready" {
+            "MLX Ready · Flash ${tf.effective_layers()}L · ${s.mlx_info.flash_precision}"
+        } else if s.mlx_info.readiness == "warming" {
+            "MLX Loading Models..."
+        } else if s.model_status.downloading_now {
+            "Downloading Flash (${s.model_status.models_mb} MB)..."
+        } else if s.model_status.models_mb >= 5000 {
+            "Flash Downloaded · Click Start MLX"
+        } else {
+            "CPU Synth · Download AI Models"
+        }
+        let chip_col: poraui.core.Color = if s.mlx_info.readiness == "ready" { .Success } else if s.mlx_info.readiness == "warming" || s.model_status.downloading_now { .Warning } else { .Default }
+        poraui.chip(mut v, "ready_chip", chip_txt, t, poraui.Chip { size: .Sm, color: chip_col })
+        if s.mlx_info.readiness != "ready" {
+            poraui.button(mut v, "open_models_top", "AI Models", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .OpenModelsTab)
+        }
+
+        v.spacer("sp_l", .Fill, .Hug)
+
+        let tabs: Vec<poraui.Item> = [
+            poraui.Item { key: "create", label: "Create" }
+            poraui.Item { key: "studio", label: "Studio" }
+            poraui.Item { key: "spin", label: "Spin" }
+            poraui.Item { key: "visuals", label: "Visuals" }
+            poraui.Item { key: "editor", label: "Editor" }
+            poraui.Item { key: "prompts", label: "Prompts" }
+            poraui.Item { key: "settings", label: "Models & Setup" }
+        ]
+        poraui.tabs(mut v, "main_tabs", tabs, s.active_tab, t, poraui.Tabs { secondary: true, size: .Sm }) { nav => .TabNav { nav } }
+
+        v.spacer("sp_r", .Fill, .Hug)
+
+        poraui.button(mut v, "opts_btn", "Options", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm, icon: .Some(.Settings) }, .OpenModal { modal: .GenerateOptions })
+        poraui.button(
+            mut v, "theme_btn", if s.dark { "Light" } else { "Dark" }, t,
+            poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm, icon: .Some(if s.dark { .Sun } else { .Moon }), icon_only: true },
+            .ToggleTheme
+        )
+        poraui.button(mut v, "export_btn", "Export", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm, icon: .Some(.Download) }, .OpenModal { modal: .ExportModal })
+    }
+}
+
+/// Column 1 of Create: Task switcher (Songs / Speech / Sounds), independent preserved drafts,
+/// multiline TextArea editors, Speech voice/language/speed, SFX presets, Batch (- N +), Plan, and Generate.
+priv fn draw_create_composer(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+
+    v.col("composer_pane", ui.Box {
+        w: .Fixed(362.0), h: .Fill
+        pad: ui.Insets.all(10.0), gap: 7.0
+        style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0 })
+    }) { mut v =>
+        // Task Switcher: Songs | Speech | Sounds + Dice & Save
+        v.row("task_row", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            poraui.toggle_button(mut v, "tk_song", "Songs", s.task_kind == .Song, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetTask { task: .Song })
+            poraui.toggle_button(mut v, "tk_speech", "Speech", s.task_kind == .Speech, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetTask { task: .Speech })
+            poraui.toggle_button(mut v, "tk_sfx", "Sounds", s.task_kind == .Sound, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetTask { task: .Sound })
+            v.spacer("tk_sp", .Fill, .Hug)
+            poraui.button(mut v, "dice_btn", "Dice", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .RandomExample)
+            poraui.button(mut v, "save_pr_btn", "Save", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .SavePromptToMine)
+        }
+
+        match s.task_kind {
+            .Song => {
+                v.row("simple_row", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                    poraui.toggle_button(mut v, "md_simple", if s.simple_mode { "Simple" } else { "Advanced" }, s.simple_mode, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .ToggleSimpleMode)
+                    poraui.toggle_button(mut v, "md_instr", "Instrumental", s.instrumental_only, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .ToggleInstrumental)
+                    poraui.button(mut v, "expand_btn", "Expand", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .ExpandSimple)
+                    v.spacer("sm_sp", .Fill, .Hug)
+                    poraui.button(mut v, "clear_btn", "Clear", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .ClearDraft)
+                }
+
+                poraui.input(mut v, "in_title", "Song title (optional)…", s.draft_title, t, poraui.Input { size: .Sm }) { move text => .SetTitle { text } }
+
+                let cap_hint = if s.simple_mode { "One-sentence idea (press Expand or Generate)…" } else { "Style, instruments, mood, voice, tempo…" }
+                poraui.text_area_with_hint(mut v, "in_caption", "Description", cap_hint, s.caption_area, 64.0, t, poraui.Input { size: .Sm }) { move change => .EditCaption { change } }
+
+                if !s.simple_mode {
+                    poraui.text_area_with_hint(mut v, "in_lyrics", "Lyrics", "[Verse 1] … [Chorus] …", s.lyrics_area, 112.0, t, poraui.Input { size: .Sm }) { move change => .EditLyrics { change } }
+                }
+
+                v.row("mode_row", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    poraui.toggle_button(mut v, "m_aud", "Audio", s.draft_output == .Audio, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetOutputMode { mode: .Audio })
+                    poraui.toggle_button(mut v, "m_both", "Score+Audio", s.draft_output == .ScoreAndAudio, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetOutputMode { mode: .ScoreAndAudio })
+                    poraui.toggle_button(mut v, "m_sc", "Score", s.draft_output == .ScoreOnly, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetOutputMode { mode: .ScoreOnly })
+                }
+                v.row("pass_row", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    poraui.toggle_button(mut v, "p_1", "1P (24L)", s.draft_passes == 1, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPasses { passes: 1 })
+                    poraui.toggle_button(mut v, "p_2", "2P (32L)", s.draft_passes == 2, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPasses { passes: 2 })
+                    poraui.toggle_button(mut v, "p_3", "3P (40L)", s.draft_passes == 3, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPasses { passes: 3 })
+                }
+                v.row("dur_row", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    poraui.text(mut v, "dur_lbl", "Len ${std.f64.round(s.draft_duration).to_u32()}s", t, poraui.Text { size: 11.0 })
+                    poraui.slider(mut v, "dur_sl", "Length", s.draft_duration.to_f32(), t, poraui.Slider { min: 8.0, max: 240.0, step: 4.0, width: 220.0, show_label: false }) { val => .SetDuration { val: val.to_f64() } }
+                }
+                v.row("bpm_row", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    poraui.text(mut v, "bpm_lbl", "BPM ${std.f64.round(s.draft_bpm).to_u32()}", t, poraui.Text { size: 11.0 })
+                    poraui.slider(mut v, "bpm_sl", "Tempo", s.draft_bpm.to_f32(), t, poraui.Slider { min: 60.0, max: 180.0, step: 2.0, width: 220.0, show_label: false }) { val => .SetBpm { val: val.to_f64() } }
+                }
+            }
+            .Speech => {
+                poraui.text(mut v, "sp_hdr", "Local 48 kHz Speech Synthesis (${if s.host_caps.has_say { "macOS Neural Voice" } else { "Blood Formant" }})", t, poraui.Text { size: 11.5, face: ui.FACE_BOLD })
+                poraui.input(mut v, "sp_title", "Speech clip title…", s.speech_title, t, poraui.Input { size: .Sm }) { move text => .SetSpeechTitle { text } }
+                poraui.text_area_with_hint(mut v, "sp_text", "Spoken Text", "Type or paste any text to speak aloud…", s.speech_area, 150.0, t, poraui.Input { size: .Sm }) { move change => .EditSpeechText { change } }
+
+                poraui.text(mut v, "sv_lbl", "Voice", t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM })
+                v.row("sp_voices", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    poraui.toggle_button(mut v, "sv_sop", "Samantha", s.speech_voice == .FemaleSoprano, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetSpeechVoice { voice: .FemaleSoprano })
+                    poraui.toggle_button(mut v, "sv_bar", "Daniel", s.speech_voice == .MaleBaritone, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetSpeechVoice { voice: .MaleBaritone })
+                    poraui.toggle_button(mut v, "sv_alt", "Karen", s.speech_voice == .WarmAlto, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetSpeechVoice { voice: .WarmAlto })
+                    poraui.toggle_button(mut v, "sv_ch", "Moira", s.speech_voice == .ChoirStack, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetSpeechVoice { voice: .ChoirStack })
+                    poraui.toggle_button(mut v, "sv_voc", "Robot", s.speech_voice == .SynthVocoder, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetSpeechVoice { voice: .SynthVocoder })
+                }
+
+                poraui.text(mut v, "sl_lbl", "Language", t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM })
+                v.row("sp_langs", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    let ls: Vec<str> = ["en", "fr", "de", "es", "ja", "ko", "zh", "pt"]
+                    for li in 0..ls.len() {
+                        let lg = ls[li].clone()
+                        poraui.toggle_button(mut v, "sl_$li", lg.clone(), s.speech_lang == lg, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetSpeechLang { lang: lg })
+                    }
+                }
+
+                v.row("sp_spd_row", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    let pct = std.f64.round(s.speech_speed * 100.0).to_u32()
+                    poraui.text(mut v, "sp_spd_lbl", "Speed ${pct}%", t, poraui.Text { size: 11.0 })
+                    poraui.slider(mut v, "sp_spd_sl", "Speed", s.speech_speed.to_f32(), t, poraui.Slider { min: 0.6, max: 1.8, step: 0.1, width: 210.0, show_label: false }) { val => .SetSpeechSpeed { speed: val.to_f64() } }
+                }
+            }
+            .Sound => {
+                poraui.text(mut v, "sfx_hdr", "48 kHz Stereo Sound Effects Generator", t, poraui.Text { size: 11.5, face: ui.FACE_BOLD })
+                poraui.input(mut v, "sfx_title", "Sound effect title…", s.sfx_title, t, poraui.Input { size: .Sm }) { move text => .SetSfxTitle { text } }
+                poraui.text_area_with_hint(mut v, "sfx_desc", "Sound Description", "Describe rainstorm, ocean waves, cinematic sub drop, chimes…", s.sfx_area, 120.0, t, poraui.Input { size: .Sm }) { move change => .EditSfxDesc { change } }
+
+                poraui.text(mut v, "sfx_pr_lbl", "Quick Presets", t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM })
+                v.row("sfx_pr1", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    poraui.button(mut v, "sfx_p1", "Rainstorm", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .PickSfxPreset { title: "Harbor Rainstorm", desc: "Steady rainstorm and distant rolling thunder" })
+                    poraui.button(mut v, "sfx_p2", "Sub Drop", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .PickSfxPreset { title: "Cinematic Sub Drop", desc: "Deep cinematic bass boom and sub drop impact" })
+                    poraui.button(mut v, "sfx_p3", "Chimes", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .PickSfxPreset { title: "Arcane Chimes", desc: "Shimmering sci-fi crystal chimes and magic bells" })
+                }
+                v.row("sfx_dur_row", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    poraui.text(mut v, "sfxd_lbl", "Len ${std.f64.round(s.sfx_duration).to_u32()}s", t, poraui.Text { size: 11.0 })
+                    poraui.slider(mut v, "sfxd_sl", "Duration", s.sfx_duration.to_f32(), t, poraui.Slider { min: 1.0, max: 16.0, step: 1.0, width: 220.0, show_label: false }) { val => .SetSfxDuration { val: val.to_f64() } }
+                }
+            }
+        }
+
+        // Batch selector (- 1 +) + Plan + Generate Primary Button
+        v.row("gen_actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            if s.task_kind == .Song {
+                poraui.button(mut v, "batch_dn", "-", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetBatchCount { delta: -1 })
+                poraui.text(mut v, "batch_val", "×${s.batch_count}", t, poraui.Text { size: 11.5, face: ui.FACE_BOLD })
+                poraui.button(mut v, "batch_up", "+", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetBatchCount { delta: 1 })
+                poraui.button(mut v, "preview_plan_btn", "Plan", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .PreviewPlan)
+            }
+            v.spacer("ga_sp", .Fill, .Hug)
+            let gen_lbl = match s.task_kind { .Song => "Generate Song", .Speech => "Speak & Play", .Sound => "Make SFX" }
+            poraui.button(mut v, "generate_btn", gen_lbl, t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm, icon: .Some(.Sparkles) }, .GeneratePrimary)
+        }
+
+        if s.task_kind == .Song {
+            if s.previewed_plan is .Some(pl) {
+                v.col("plan_card", ui.Box {
+                    w: .Fill, pad: ui.Insets.all(6.0), gap: 2.0
+                    style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                }) { mut v =>
+                    poraui.text(mut v, "pl_hdr", "Stage 1 Plan (YAML)", t, poraui.Text { size: 10.5, face: ui.FACE_BOLD })
+                    poraui.text(mut v, "pl_meta", "${pl.bpm} BPM · ${pl.keyscale} · ${pl.timesignature}/4 · ${pl.duration}s · ${pl.language}", t, poraui.Text { size: 10.5 })
+                }
+            }
+        }
+    }
+}
+
+/// Column 2 of Create: Scrollable Library (all Songs, Speech, and SFX) with Delete buttons.
+priv fn draw_library_pane(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+
+    v.col("lib_pane", ui.Box {
+        w: .Fixed(314.0), h: .Fill
+        pad: ui.Insets.all(10.0), gap: 7.0
+        style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0 })
+    }) { mut v =>
+        v.row("lib_hdr", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            poraui.text(mut v, "lib_title", "Library", t, poraui.Text { size: 13.5, face: ui.FACE_BOLD })
+            poraui.chip(mut v, "lib_cnt", "${s.session.songs.len()}", t, poraui.Chip { size: .Sm, color: .Default })
+            v.spacer("lib_sp", .Fill, .Hug)
+            poraui.button(mut v, "lib_spin_btn", "Spin", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .SpinNext)
+        }
+
+        v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("lib_list", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                for i in 0..s.session.songs.len() {
+                    let song = s.session.songs[i].clone()
+                    let is_sel = song.id == s.session.selected_id
+                    let bg = if is_sel { p.card_active } else { p.card }
+                    let bdr = if is_sel { p.accent } else { p.border }
+                    v.col("song_row_$i", ui.Box {
+                        w: .Fill, pad: ui.Insets.all(7.0), gap: 3.0
+                        style: v.style(ui.Style { bg: .Some(bg), border: .Some(bdr), border_w: 1.0, radius: 6.0 })
+                    }) { mut v =>
+                        v.row("sr_top_$i", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+                            let star = if song.liked > 0 { "★ " } else { "" }
+                            let short_t = if song.title.len() > 22 { song.title[0..song.title.floor_char_boundary(22)].clone() } else { song.title.clone() }
+                            poraui.button(
+                                mut v, "sel_song_$i", "${star}${short_t}", t,
+                                poraui.Button { variant: if is_sel { .Primary } else { .Ghost }, size: .Sm, radius: .Sm },
+                                .SelectSong { id: song.id.clone() }
+                            )
+                            v.spacer("sr_sp_$i", .Fill, .Hug)
+                            poraui.chip(mut v, "orig_$i", song.origin, t, poraui.Chip { size: .Sm, color: if is_sel { .Accent } else { .Default } })
+                            poraui.button(mut v, "del_song_$i", "×", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .DeleteSong { id: song.id.clone() })
+                        }
+                        let sub = match song.task_kind {
+                            .Speech => "Speech · ${song.plan.duration}s · ${song.backend_used}"
+                            .Sound => "SFX · ${song.plan.duration}s · 48 kHz"
+                            .Song => "${song.plan.bpm} BPM · ${song.plan.keyscale} · ${song.plan.duration}s · v${song.version}"
+                        }
+                        poraui.text(mut v, "srm_$i", sub, t, poraui.Text { size: 10.5 })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Column 3 of Create: Current Song / Speech / SFX showcase.
+priv fn draw_current_song_pane(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+    let cur = s.current_song()
+
+    v.col("detail_pane", ui.Box {
+        w: .Fill, h: .Fill
+        pad: ui.Insets.all(12.0), gap: 10.0
+        style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0 })
+    }) { mut v =>
+        v.row("hero_row", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            draw_gpu_image(mut v, "cover_art", s.cover_tex, 152.0, 152.0, "Album cover for ${cur.title}")
+            v.col("hero_meta", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                v.row("hm_trow", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    poraui.text(mut v, "cur_title", cur.title, t, poraui.Text { size: 17.0, face: ui.FACE_BOLD })
+                    v.spacer("hm_sp", .Fill, .Hug)
+                    poraui.toggle_button(mut v, "like_btn", if cur.liked > 0 { "Liked" } else { "Like" }, cur.liked > 0, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .ToggleLike)
+                    poraui.button(mut v, "reuse_btn", "Reuse", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .ReuseInputs)
+                }
+                let cap_short = if cur.caption.len() > 140 { cur.caption[0..cur.caption.floor_char_boundary(140)].clone() } else { cur.caption.clone() }
+                poraui.text(mut v, "cur_cap", cap_short, t, poraui.Text { size: 11.5 })
+                v.row("cur_chips", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    poraui.chip(mut v, "ch_kind", cur.task_kind.as_str(), t, poraui.Chip { size: .Sm, color: .Accent })
+                    if cur.task_kind == .Song {
+                        poraui.chip(mut v, "ch_bpm", "${cur.plan.bpm} BPM", t, poraui.Chip { size: .Sm, color: .Default })
+                        poraui.chip(mut v, "ch_key", cur.plan.keyscale, t, poraui.Chip { size: .Sm, color: .Default })
+                    }
+                    poraui.chip(mut v, "ch_dur", "${cur.plan.duration}s · ${cur.backend_used}", t, poraui.Chip { size: .Sm, color: .Success })
+                }
+                v.row("cur_actions1", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    poraui.button(mut v, "retake_btn", "Retake", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RetakeSong)
+                    poraui.button(mut v, "rewrite_btn", "Rewrite", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RewriteSong)
+                    poraui.button(mut v, "insert_btn", "Insert", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .InsertSong)
+                    poraui.button(mut v, "cut_btn", "Cut", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .CutSong)
+                    poraui.button(mut v, "vary_btn", "Vary", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .VarySong)
+                }
+                v.row("cur_actions2", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    poraui.button(mut v, "remix_btn", "Remix", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RemixSong)
+                    poraui.button(mut v, "cover_btn", "Cover", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .CoverSong)
+                    poraui.button(mut v, "exp_flac_q", "FLAC", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm, icon: .Some(.Download) }, .RequestExport { kind: "flac" })
+                    poraui.button(mut v, "exp_mid_q", "MIDI", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "midi" })
+                    poraui.button(mut v, "exp_open_q", "Folder", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .RequestExport { kind: "open_exports" })
+                }
+            }
+        }
+
+        v.col("wave_box", ui.Box {
+            w: .Fill, pad: ui.Insets.all(8.0), gap: 4.0
+            style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+        }) { mut v =>
+            v.row("wb_hdr", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                poraui.text(mut v, "wb_lbl", "48 kHz Stereo Waveform · Peak ${std.f64.round(cur.peak_db.to_f64())} dBFS", t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM })
+                v.spacer("wb_sp", .Fill, .Hug)
+                poraui.text(mut v, "wb_win", "Streaming: 768f (30.72s) · 256f overlap", t, poraui.Text { size: 10.5 })
+            }
+            draw_gpu_image(mut v, "wave_img", s.wave_tex, 540.0, 70.0, "Stereo waveform for ${cur.title}")
+        }
+
+        v.row("lyr_abc_row", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            v.col("lyr_card", ui.Box {
+                w: .Fill, h: .Fill, pad: ui.Insets.all(9.0), gap: 5.0
+                style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+            }) { mut v =>
+                let lh = if cur.task_kind == .Speech { "Spoken Text" } else { "Lyrics & Sections" }
+                poraui.text(mut v, "lyr_hdr", lh, t, poraui.Text { size: 12.0, face: ui.FACE_BOLD })
+                v.scroll("lyr_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    poraui.text(mut v, "lyr_body", cur.lyrics, t, poraui.Text { size: 10.5 })
+                }
+            }
+            v.col("abc_card", ui.Box {
+                w: .Fill, h: .Fill, pad: ui.Insets.all(9.0), gap: 5.0
+                style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+            }) { mut v =>
+                poraui.text(mut v, "abc_hdr", "ABC Score (Stage 2)", t, poraui.Text { size: 12.0, face: ui.FACE_BOLD })
+                v.scroll("abc_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    let body = if cur.abc_score.is_empty() { "(No musical score for Speech/SFX clip)" } else { cur.abc_score.clone() }
+                    poraui.text(mut v, "abc_body", body, t, poraui.Text { size: 10.5 })
+                }
+            }
+        }
+    }
+}
+
+/// Workspace Tab 1: Studio (GPU Piano Roll + Editable ABC Score + Apply + Transpose + Voice + 4-Stem Mixer).
+priv fn draw_studio_view(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+    let cur = s.current_song()
+
+    v.col("studio_view", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 10.0 }) { mut v =>
+        v.row("st_top", ui.Box {
+            w: .Fill, pad: ui.Insets.all(9.0), gap: 6.0, align: .Center
+            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+        }) { mut v =>
+            poraui.text(mut v, "st_title", "Studio — ${cur.title} (${cur.plan.keyscale}, ${cur.plan.bpm} BPM)", t, poraui.Text { size: 13.5, face: ui.FACE_BOLD })
+            v.spacer("st_sp", .Fill, .Hug)
+            poraui.button(mut v, "tr_oct_dn", "-1 Oct", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .TransposeScore { semitones: -12 })
+            poraui.button(mut v, "tr_dn", "-1", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .TransposeScore { semitones: -1 })
+            poraui.button(mut v, "tr_up", "+1", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .TransposeScore { semitones: 1 })
+            poraui.button(mut v, "tr_oct_up", "+1 Oct", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .TransposeScore { semitones: 12 })
+            poraui.button(mut v, "st_save_mix", "Save Mix", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SaveMixAsSong)
+            poraui.button(mut v, "st_midi", "MIDI", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "midi" })
+            poraui.button(mut v, "exp_stems_btn", "4 Stems", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm, icon: .Some(.Download) }, .RequestExport { kind: "stems" })
+        }
+
+        v.col("roll_card", ui.Box {
+            w: .Fill, pad: ui.Insets.all(9.0), gap: 5.0
+            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+        }) { mut v =>
+            poraui.text(mut v, "roll_lbl", "ABC Score Piano Roll (MIDI Pitch × Beats)", t, poraui.Text { size: 11.5, face: ui.FACE_BOLD })
+            draw_gpu_image(mut v, "roll_img", s.roll_tex, 1200.0, 145.0, "Piano roll for ${cur.title}")
+        }
+
+        v.row("st_bottom", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+            v.col("mixer_card", ui.Box {
+                w: .Fixed(620.0), h: .Fill, pad: ui.Insets.all(10.0), gap: 6.0
+                style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+            }) { mut v =>
+                poraui.text(mut v, "mx_hdr", "Multi-Stem Mixer (48 kHz Stereo · Vocals, Drums, Bass, Harmony)", t, poraui.Text { size: 12.5, face: ui.FACE_BOLD })
+                for si in 0..cur.stems.len() {
+                    let st = cur.stems[si].clone()
+                    v.row("stem_row_$si", ui.Box {
+                        w: .Fill, pad: ui.Insets.all(7.0), gap: 8.0, align: .Center
+                        style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                    }) { mut v =>
+                        poraui.text(mut v, "st_name_$si", st.name, t, poraui.Text { size: 12.0, face: ui.FACE_BOLD })
+                        poraui.toggle_button(mut v, "st_mute_$si", "M", st.muted, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .StemToggleMute { idx: si })
+                        poraui.toggle_button(mut v, "st_solo_$si", "S", st.solo, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .StemToggleSolo { idx: si })
+                        poraui.slider(mut v, "st_gain_$si", "Gain", st.gain_db.to_f32(), t, poraui.Slider { min: -24.0, max: 12.0, step: 0.5, width: 240.0, show_label: false }) { val => .StemSetGain { idx: si, gain_db: val.to_f64() } }
+                        poraui.text(mut v, "st_db_$si", "${std.f64.round(st.gain_db).to_i32()} dB", t, poraui.Text { size: 11.0 })
+                    }
+                }
+            }
+            v.col("st_right_col", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                v.col("vc_card", ui.Box {
+                    w: .Fill, pad: ui.Insets.all(10.0), gap: 6.0
+                    style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                }) { mut v =>
+                    poraui.text(mut v, "vc_hdr", "Voice Conversion / Singing Timbre", t, poraui.Text { size: 12.0, face: ui.FACE_BOLD })
+                    v.row("vc_row", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        poraui.toggle_button(mut v, "vc_orig", "Original", cur.voice_preset == .Original, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVocalVoice { voice: .Original })
+                        poraui.toggle_button(mut v, "vc_sop", "Soprano", cur.voice_preset == .FemaleSoprano, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVocalVoice { voice: .FemaleSoprano })
+                        poraui.toggle_button(mut v, "vc_bar", "Baritone", cur.voice_preset == .MaleBaritone, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVocalVoice { voice: .MaleBaritone })
+                        poraui.toggle_button(mut v, "vc_alt", "Alto", cur.voice_preset == .WarmAlto, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVocalVoice { voice: .WarmAlto })
+                        poraui.toggle_button(mut v, "vc_ch", "Choir", cur.voice_preset == .ChoirStack, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVocalVoice { voice: .ChoirStack })
+                    }
+                }
+                v.col("st_abc_card", ui.Box {
+                    w: .Fill, h: .Fill, pad: ui.Insets.all(10.0), gap: 6.0
+                    style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                }) { mut v =>
+                    v.row("st_abc_top", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                        poraui.text(mut v, "st_abc_hdr", "Editable ABC Notation Score", t, poraui.Text { size: 12.0, face: ui.FACE_BOLD })
+                        v.spacer("st_abc_sp", .Fill, .Hug)
+                        poraui.button(mut v, "apply_abc_btn", "Apply Changes", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm }, .ApplyStudioAbc)
+                    }
+                    poraui.text_area_with_hint(mut v, "st_abc_edit", "ABC Score", "X:1\nT:Untitled\nK:C major\nC E G c |]", s.studio_abc_area, 165.0, t, poraui.Input { size: .Sm }) { move change => .EditStudioAbc { change } }
+                }
+            }
+        }
+    }
+}
+
+/// Workspace Tab 2: Spin (Continuous AI Radio).
+priv fn draw_spin_view(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+
+    v.row("spin_view", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 14.0 }) { mut v =>
+        v.col("spin_left", ui.Box {
+            w: .Fixed(380.0), h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0, align: .Center
+            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 8.0 })
+        }) { mut v =>
+            poraui.text(mut v, "spin_hdr", "Spin — Continuous AI Radio", t, poraui.Text { size: 15.0, face: ui.FACE_BOLD })
+            draw_gpu_image(mut v, "spin_disc", s.spin_tex, 210.0, 210.0, "Spin turntable artwork")
+            poraui.text(mut v, "spin_cap", s.session.spin.build_caption(), t, poraui.Text { size: 11.5 })
+            v.row("spin_bpm_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                poraui.toggle_button(mut v, "sb_84", "84 BPM", s.session.spin.target_bpm == 84, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SpinSetBpm { bpm: 84 })
+                poraui.toggle_button(mut v, "sb_116", "116 BPM", s.session.spin.target_bpm == 116, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SpinSetBpm { bpm: 116 })
+                poraui.toggle_button(mut v, "sb_124", "124 BPM", s.session.spin.target_bpm == 124, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SpinSetBpm { bpm: 124 })
+            }
+            v.row("spin_btns", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                poraui.button(mut v, "spin_next_btn", "Spin Next Song", t, poraui.Button { variant: .Primary, size: .Md, radius: .Sm, icon: .Some(.Sparkles) }, .SpinNext)
+                poraui.button(mut v, "spin_save_btn", "Save Disc", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SpinSaveDisc)
+            }
+            poraui.text(mut v, "spin_hist", "Tracks spun this session: ${s.session.spin.history_ids.len()}", t, poraui.Text { size: 11.0 })
+        }
+
+        v.col("spin_right", ui.Box {
+            w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0
+            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 8.0 })
+        }) { mut v =>
+            poraui.text(mut v, "disc_hdr", "Preset Discs", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+            v.row("disc_row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                for di in 0..s.session.spin.discs.len() {
+                    if di >= 6 { break }
+                    let d = s.session.spin.discs[di].clone()
+                    poraui.button(mut v, "disc_$di", d.name, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SpinLoadDisc { id: d.id.clone() })
+                }
+            }
+
+            poraui.text(mut v, "rhy_hdr", "Rhythm Groove", t, poraui.Text { size: 12.0, face: ui.FACE_BOLD })
+            v.row("rhy_row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                let rhys: Vec<str> = ["Steady", "Four-on-the-Floor", "Swing", "Syncopated", "Half-Time", "Waltz 3/4"]
+                for ri in 0..rhys.len() {
+                    let r = rhys[ri].clone()
+                    poraui.toggle_button(mut v, "rhy_$ri", r.clone(), s.session.spin.rhythm == r, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SpinSetRhythm { rhythm: r })
+                }
+            }
+
+            let cats: Vec<str> = ["genre", "instrument", "mood", "voice"]
+            for ci in 0..cats.len() {
+                let cat = cats[ci].clone()
+                v.col("cat_box_$ci", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    poraui.text(mut v, "cat_lbl_$ci", cat, t, poraui.Text { size: 11.5, face: ui.FACE_BOLD })
+                    v.row("cat_row_$ci", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        for ii in 0..s.session.spin.ingredients.len() {
+                            let ing = s.session.spin.ingredients[ii].clone()
+                            if ing.category == cat {
+                                poraui.toggle_button(mut v, "ing_$ii", ing.label, ing.active, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SpinToggle { idx: ii })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Workspace Tab 3: Visuals (Audio-Reactive Music Video Stage + 4-Cover Artwork Gallery).
+priv fn draw_visuals_view(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+    let cur = s.current_song()
+
+    v.row("visuals_view", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 14.0 }) { mut v =>
+        v.col("vis_left", ui.Box {
+            w: .Fixed(600.0), h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0
+            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 8.0 })
+        }) { mut v =>
+            poraui.text(mut v, "vis_hdr", "Music Video Stage — ${cur.title} (${s.video_theme.label()}, ${s.video_aspect})", t, poraui.Text { size: 14.0, face: ui.FACE_BOLD })
+            draw_gpu_image(mut v, "vid_stage", s.video_tex, 560.0, 315.0, "Music video frame for ${cur.title}")
+            v.row("vis_exp_row", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                poraui.button(mut v, "vis_exp_vid", "Export Video PNG", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm, icon: .Some(.Download) }, .RequestExport { kind: "video" })
+                poraui.button(mut v, "vis_exp_cov", "Export 480px Cover", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "cover" })
+                poraui.button(mut v, "vis_draw4", "Draw 4 Covers", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm, icon: .Some(.Sparkles) }, .DrawFourCovers)
+            }
+            // 4-Cover Artwork Gallery
+            v.row("cand_row", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                v.col("cnd0", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    draw_gpu_image(mut v, "cimg0", s.cand_tex_0, 120.0, 120.0, "Cover candidate 1")
+                    poraui.button(mut v, "cpick0", "Use #1", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .PickCoverCandidate { idx: 0 })
+                }
+                v.col("cnd1", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    draw_gpu_image(mut v, "cimg1", s.cand_tex_1, 120.0, 120.0, "Cover candidate 2")
+                    poraui.button(mut v, "cpick1", "Use #2", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .PickCoverCandidate { idx: 1 })
+                }
+                v.col("cnd2", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    draw_gpu_image(mut v, "cimg2", s.cand_tex_2, 120.0, 120.0, "Cover candidate 3")
+                    poraui.button(mut v, "cpick2", "Use #3", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .PickCoverCandidate { idx: 2 })
+                }
+                v.col("cnd3", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    draw_gpu_image(mut v, "cimg3", s.cand_tex_3, 120.0, 120.0, "Cover candidate 4")
+                    poraui.button(mut v, "cpick3", "Use #4", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .PickCoverCandidate { idx: 3 })
+                }
+            }
+        }
+
+        v.col("vis_right", ui.Box {
+            w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 12.0
+            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 8.0 })
+        }) { mut v =>
+            poraui.text(mut v, "vt_hdr", "Audio-Reactive Video Themes", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+            v.row("vt_r1", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                poraui.toggle_button(mut v, "vt_sp", "Spectrum Horizon", s.video_theme == .SpectrumHorizon, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoTheme { theme: .SpectrumHorizon })
+                poraui.toggle_button(mut v, "vt_vn", "Vinyl Orbit", s.video_theme == .VinylOrbit, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoTheme { theme: .VinylOrbit })
+                poraui.toggle_button(mut v, "vt_lc", "Lyric Cinema", s.video_theme == .LyricCinema, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoTheme { theme: .LyricCinema })
+            }
+            v.row("vt_r2", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                poraui.toggle_button(mut v, "vt_wp", "Waveform Pulse", s.video_theme == .WaveformPulse, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoTheme { theme: .WaveformPulse })
+                poraui.toggle_button(mut v, "vt_ar", "Aurora Ribbon", s.video_theme == .AuroraRibbon, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoTheme { theme: .AuroraRibbon })
+                poraui.toggle_button(mut v, "vt_vh", "Retro VHS", s.video_theme == .RetroVhs, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoTheme { theme: .RetroVhs })
+            }
+
+            poraui.text(mut v, "asp_hdr", "Aspect Ratio", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+            v.row("asp_row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                poraui.toggle_button(mut v, "asp_16", "16:9 Landscape", s.video_aspect == "16:9", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoAspect { aspect: "16:9" })
+                poraui.toggle_button(mut v, "asp_9", "9:16 Vertical", s.video_aspect == "9:16", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoAspect { aspect: "9:16" })
+                poraui.toggle_button(mut v, "asp_1", "1:1 Square", s.video_aspect == "1:1", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetVideoAspect { aspect: "1:1" })
+            }
+
+            poraui.text(mut v, "art_hdr", "Album Artwork Style", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+            v.row("art_row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                let styles: Vec<str> = ["Vinyl Aurora", "City Pop Neon", "Golden Jazz", "Crimson Rock", "Nordic Ambient"]
+                for ai in 0..styles.len() {
+                    let st = styles[ai].clone()
+                    poraui.toggle_button(mut v, "ast_$ai", st.clone(), cur.artwork_style == st, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetArtworkStyle { style: st })
+                }
+            }
+        }
+    }
+}
+
+/// Workspace Tab 4: Interactive Multi-Track Editor (Track Mute, Playhead Nudge, Split, Add/Remove Clip, FX).
+priv fn draw_editor_view(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+    let ed = s.session.editor.clone()
+
+    v.col("editor_view", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+        v.row("ed_bar", ui.Box {
+            w: .Fill, pad: ui.Insets.all(10.0), gap: 6.0, align: .Center
+            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+        }) { mut v =>
+            poraui.text(mut v, "ed_title", "Editor — ${ed.title} · Playhead ${std.f64.round(ed.playhead_s).to_u32()}s · ${ed.total_clips()} clips", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+            v.spacer("ed_sp", .Fill, .Hug)
+            poraui.button(mut v, "ed_ph_dn", "-2s", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .EditorNudgePlayhead { delta_s: -2.0 })
+            poraui.button(mut v, "ed_ph_up", "+2s", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .EditorNudgePlayhead { delta_s: 2.0 })
+            poraui.button(mut v, "ed_split_btn", "Split", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .EditorSplit)
+            poraui.button(mut v, "ed_add_btn", "+ Clip", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .EditorAddClip)
+            poraui.button(mut v, "ed_pop_btn", "- Clip", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .EditorPopClip)
+            poraui.toggle_button(mut v, "ed_norm_btn", "Normalize", ed.loudness_normalized, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .EditorNormalize)
+            poraui.button(mut v, "ed_exp_btn", "Export Mix", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm, icon: .Some(.Download) }, .RequestExport { kind: "flac" })
+        }
+
+        v.row("ed_fx_bar", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            poraui.text(mut v, "tr_lbl", "Transition:", t, poraui.Text { size: 11.5, face: ui.FACE_BOLD })
+            let trs: Vec<str> = ["Cross Dissolve", "Fade Black", "Zoom Pulse", "Glitch"]
+            for ti in 0..trs.len() {
+                let tr = trs[ti].clone()
+                poraui.toggle_button(mut v, "etr_$ti", tr.clone(), ed.transition == tr, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .EditorSetTransition { tr })
+            }
+            v.spacer("fx_sp", .Fixed(12.0), .Hug)
+            poraui.text(mut v, "fx_lbl", "Effect:", t, poraui.Text { size: 11.5, face: ui.FACE_BOLD })
+            let fxs: Vec<str> = ["None", "Glow", "Old Film", "Beat Shake", "VHS"]
+            for fi in 0..fxs.len() {
+                let fx = fxs[fi].clone()
+                poraui.toggle_button(mut v, "efx_$fi", fx.clone(), ed.effect == fx, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .EditorSetEffect { fx })
+            }
+        }
+
+        v.col("ed_tracks", ui.Box {
+            w: .Fill, h: .Fill, pad: ui.Insets.all(10.0), gap: 8.0
+            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+        }) { mut v =>
+            for ti in 0..ed.tracks.len() {
+                let tr = ed.tracks[ti].clone()
+                v.row("tr_lane_$ti", ui.Box {
+                    w: .Fill, h: .Fixed(64.0), pad: ui.Insets.all(8.0), gap: 8.0, align: .Center
+                    style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                }) { mut v =>
+                    v.row("tr_hdr_$ti", ui.Box { w: .Fixed(172.0), gap: 6.0, align: .Center }) { mut v =>
+                        poraui.toggle_button(mut v, "trm_$ti", "M", tr.muted, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .EditorToggleTrackMute { idx: ti })
+                        v.col("tr_tx_$ti", ui.Box { gap: 1.0 }) { mut v =>
+                            poraui.text(mut v, "trn_$ti", tr.name, t, poraui.Text { size: 11.5, face: ui.FACE_BOLD })
+                            poraui.text(mut v, "trk_$ti", "${tr.clips.len()} clip(s)", t, poraui.Text { size: 10.0 })
+                        }
+                    }
+                    v.row("tr_clips_$ti", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        for ci in 0..tr.clips.len() {
+                            if ci >= 5 { break }
+                            let cl = tr.clips[ci].clone()
+                            let cbg = if tr.muted { p.panel } else { p.card_active }
+                            v.col("cl_${ti}_${ci}", ui.Box {
+                                w: .Fill, pad: ui.Insets.xy(8.0, 5.0), gap: 2.0
+                                style: v.style(ui.Style { bg: .Some(cbg), border: .Some(p.accent), border_w: 1.0, radius: 5.0 })
+                            }) { mut v =>
+                                poraui.text(mut v, "cln_${ti}_${ci}", cl.label, t, poraui.Text { size: 11.0, face: ui.FACE_BOLD })
+                                poraui.text(mut v, "clm_${ti}_${ci}", "${std.f64.round(cl.start_s).to_u32()}s → ${std.f64.round(cl.start_s + cl.duration_s).to_u32()}s · ${cl.transition}", t, poraui.Text { size: 10.0 })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Workspace Tab 5: Scrollable & Paginated 200 Multilingual Example Prompts + Mine.
+priv fn draw_prompts_view(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+    let fam_arg = if s.prompt_family == "All" { "" } else { s.prompt_family.clone() }
+    let lang_arg = if s.prompt_lang == "All" { "" } else { s.prompt_lang.clone() }
+    let rows = music_examples.filter_examples(s.prompt_query, lang_arg, fam_arg)
+    let page_size: u64 = 20
+    let start_i = std.num.min(rows.len(), s.prompt_page * page_size)
+    let end_i = std.num.min(rows.len(), start_i + page_size)
+
+    v.col("prompts_view", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { mut v =>
+        v.row("pr_bar", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            poraui.toggle_button(mut v, "pr_tab_all", "Examples (${rows.len()}/200)", !s.prompts_mine, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .TogglePromptsMine)
+            poraui.toggle_button(mut v, "pr_tab_mine", "Mine (${s.session.saved_prompts.len()})", s.prompts_mine, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .TogglePromptsMine)
+            poraui.input(mut v, "pr_search", "Search 200 examples across 31 languages…", s.prompt_query, t, poraui.Input { size: .Sm }) { move text => .PromptQuery { text } }
+            poraui.button(mut v, "pr_prev", "Prev", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm, disabled: s.prompt_page == 0 }, .PromptPage { delta: -1 })
+            poraui.text(mut v, "pr_pg", "${start_i + 1}–${end_i}", t, poraui.Text { size: 11.0 })
+            poraui.button(mut v, "pr_next", "Next", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm, disabled: end_i >= rows.len() }, .PromptPage { delta: 1 })
+            poraui.button(mut v, "pr_dice", "Random", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm }, .RandomExample)
+        }
+
+        if !s.prompts_mine {
+            v.row("pr_filters", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                let fams: Vec<str> = ["All", "Jazz", "Pop", "Rock", "Electronic", "Folk", "R&B", "Country", "Classical"]
+                for fi in 0..fams.len() {
+                    let f = fams[fi].clone()
+                    poraui.toggle_button(mut v, "pf_$fi", f.clone(), s.prompt_family == f, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .PromptFamily { family: f })
+                }
+                v.spacer("pf_sp", .Fixed(10.0), .Hug)
+                let langs: Vec<str> = ["All", "en", "ja", "fr", "es", "ko", "zh", "instrumental"]
+                for li in 0..langs.len() {
+                    let l = langs[li].clone()
+                    poraui.toggle_button(mut v, "pl_$li", l.clone(), s.prompt_lang == l, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .PromptLang { lang: l })
+                }
+            }
+            v.scroll("pr_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("pr_list", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    for i in start_i..end_i {
+                        let ex = rows[i].clone()
+                        v.row("ex_row_$i", ui.Box {
+                            w: .Fill, pad: ui.Insets.all(8.0), gap: 8.0, align: .Center
+                            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                        }) { mut v =>
+                            poraui.chip(mut v, "ex_id_$i", "${ex.id} · ${ex.language}", t, poraui.Chip { size: .Sm, color: .Accent })
+                            v.col("ex_info_$i", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                poraui.text(mut v, "ex_t_$i", "${ex.title} — ${ex.family} / ${ex.style} (${ex.bpm} BPM)", t, poraui.Text { size: 12.0, face: ui.FACE_BOLD })
+                                let cap_s = if ex.caption.len() > 110 { ex.caption[0..ex.caption.floor_char_boundary(110)].clone() } else { ex.caption.clone() }
+                                poraui.text(mut v, "ex_c_$i", cap_s, t, poraui.Text { size: 10.5 })
+                            }
+                            poraui.button(mut v, "ex_load_$i", "Load", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .LoadExample { id: ex.id.clone() })
+                            poraui.button(mut v, "ex_gen_$i", "Generate", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm }, .GenerateExample { id: ex.id.clone() })
+                        }
+                    }
+                }
+            }
+        } else {
+            v.scroll("mine_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("mine_list", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    for i in 0..s.session.saved_prompts.len() {
+                        let mp = s.session.saved_prompts[i].clone()
+                        v.row("mp_row_$i", ui.Box {
+                            w: .Fill, pad: ui.Insets.all(10.0), gap: 10.0, align: .Center
+                            style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                        }) { mut v =>
+                            v.col("mp_inf_$i", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                poraui.text(mut v, "mpt_$i", mp.title, t, poraui.Text { size: 12.5, face: ui.FACE_BOLD })
+                                poraui.text(mut v, "mpc_$i", mp.caption, t, poraui.Text { size: 11.0 })
+                            }
+                            poraui.button(mut v, "mpl_$i", "Use Prompt", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm }, .LoadSavedPrompt { id: mp.id.clone() })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Workspace Tab 6: Models & Setup — Live Download Progress, One-Click MLX Controls & How-To Guide.
+priv fn draw_settings_view(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+    let b = s.session.backend.clone()
+    let tf = b.transformer
+    let hc = s.host_caps.clone()
+    let ms = s.model_status.clone()
+    let pct_f = std.f32.clamp((ms.models_mb.to_f64() / ms.target_mb.to_f64()).to_f32(), 0.0, 1.0)
+    let gb_int = ms.models_mb / 1000
+    let gb_dec = (ms.models_mb % 1000) / 100
+
+    v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("settings_view", ui.Box { w: .Fill, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+            v.row("set_top", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                poraui.text(mut v, "set_hdr", "AI Models & Setup — ACE Music V1 Flash (Apple MLX)", t, poraui.Text { size: 15.0, face: ui.FACE_BOLD })
+                v.spacer("set_sp", .Fill, .Hug)
+                poraui.button(mut v, "ref_mod_btn", "Refresh", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .RefreshModelStatus)
+                poraui.button(mut v, "open_mod_btn", "Models Folder", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "open_models" })
+                poraui.button(mut v, "open_exp_btn", "Exports Folder", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "open_exports" })
+                poraui.button(mut v, "save_lib_btn", "Save Library", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "save_lib" })
+            }
+
+            // Card 1: Model Download & Engine Lifecycle (4-Step Checklist + Live Progress Bar + Actions)
+            v.col("dl_card", ui.Box {
+                w: .Fill, pad: ui.Insets.all(12.0), gap: 8.0
+                style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.accent), border_w: 1.0, radius: 8.0 })
+            }) { mut v =>
+                v.row("dl_hdr_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                    poraui.text(mut v, "dl_hdr", "ACE Music V1 Flash Local Neural Engine (Looped Qwen3.5 2B + DSpark + 2B DiT + Oobleck 48 kHz)", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+                    v.spacer("dl_sp", .Fill, .Hug)
+                    if s.mlx_info.readiness == "ready" {
+                        poraui.button(mut v, "stop_mlx_btn", "Stop MLX Engine", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .StopMlxEngine)
+                    } else {
+                        poraui.button(mut v, "dl_mlx_btn", if ms.downloading_now { "Downloading..." } else { "Download Flash MLX (~13 GB)" }, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm, disabled: ms.downloading_now }, .DownloadMlxModels)
+                        poraui.button(mut v, "set_start_mlx", "Start MLX Engine", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm, icon: .Some(.Sparkles) }, .StartMlxEngine)
+                    }
+                }
+
+                // 4-step live status chips
+                v.row("step_chips", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    poraui.chip(mut v, "st_bin", if ms.acemusic_installed { "1. acemusic Binary: Installed" } else { "1. acemusic Binary: Missing" }, t, poraui.Chip { size: .Sm, color: if ms.acemusic_installed { .Success } else { .Default } })
+                    poraui.chip(mut v, "st_venv", if ms.venv_ready { "2. Apple MLX Runtime: Ready" } else if ms.downloading_now { "2. Apple MLX Runtime: Installing..." } else { "2. Apple MLX Runtime: Pending" }, t, poraui.Chip { size: .Sm, color: if ms.venv_ready { .Success } else if ms.downloading_now { .Warning } else { .Default } })
+                    poraui.chip(mut v, "st_wt", if ms.models_mb >= 10000 { "3. Flash Weights: ${gb_int}.${gb_dec} GB Ready" } else if ms.downloading_now { "3. Flash Weights: ${gb_int}.${gb_dec} / 13.0 GB..." } else { "3. Flash Weights: ${gb_int}.${gb_dec} / 13.0 GB" }, t, poraui.Chip { size: .Sm, color: if ms.models_mb >= 10000 { .Success } else if ms.downloading_now { .Warning } else { .Default } })
+                    poraui.chip(mut v, "st_srv", if s.mlx_info.readiness == "ready" { "4. MLX Daemon: Ready (${s.mlx_info.flash_precision})" } else if s.mlx_info.readiness == "warming" { "4. MLX Daemon: Loading Models..." } else { "4. MLX Daemon: Stopped" }, t, poraui.Chip { size: .Sm, color: if s.mlx_info.readiness == "ready" { .Success } else if s.mlx_info.readiness == "warming" { .Warning } else { .Default } })
+                }
+
+                // Live download progress bar
+                let prog_lbl = if ms.downloading_now {
+                    "Downloading ACE Music V1 Flash weights into ${hc.models_dir} (${gb_int}.${gb_dec} GB / 13.0 GB)"
+                } else if ms.models_mb >= 10000 {
+                    "Flash MLX weights installed in ${hc.models_dir} (${gb_int}.${gb_dec} GB)"
+                } else {
+                    "Weights folder: ${hc.models_dir} (${gb_int}.${gb_dec} GB / 13.0 GB — click Download Flash MLX above or run `make models`)"
+                }
+                poraui.progress_bar(mut v, "dl_prog", prog_lbl, .Some(pct_f), t, poraui.Progress { width: 1180.0, height: 10.0, color: if ms.models_mb >= 10000 { .Success } else { .Accent }, show_value: true })
+
+                if !ms.log_tail.is_empty() {
+                    v.col("log_box", ui.Box {
+                        w: .Fill, pad: ui.Insets.all(8.0), gap: 3.0
+                        style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                    }) { mut v =>
+                        poraui.text(mut v, "log_hdr", "Live Download / Setup Log", t, poraui.Text { size: 11.0, face: ui.FACE_BOLD })
+                        poraui.text(mut v, "log_txt", ms.log_tail, t, poraui.Text { size: 10.5 })
+                    }
+                }
+            }
+
+            // Card 2: How to Use Guide
+            v.col("guide_card", ui.Box {
+                w: .Fill, pad: ui.Insets.all(12.0), gap: 5.0
+                style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 8.0 })
+            }) { mut v =>
+                poraui.text(mut v, "gd_hdr", "How to Use Real AI Music, Speech & SFX in Blood Music", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+                poraui.text(mut v, "gd_1", "1. Download & Start MLX: Wait for Steps 1–3 above to turn green (~13 GB once into ~/hero/var/blood_music/models), then click 'Start MLX Engine'. Once Step 4 says 'MLX Daemon: Ready', the top bar turns green.", t, poraui.Text { size: 11.5 })
+                poraui.text(mut v, "gd_2", "2. Generate Real Studio Songs: Open Create -> Songs (or pick any of the 200 multilingual tracks in Prompts -> Generate), write a style + lyrics, and press 'Generate Song'. Your Apple M5 Max runs Looped Qwen3.5 2B + DSpark + 2B DiT (~10–55 s) and plays real 48 kHz studio vocals & instruments automatically.", t, poraui.Text { size: 11.5 })
+                poraui.text(mut v, "gd_3", "3. Speech & Sound Effects (Ready Immediately): Open Create -> Speech for instant local 48 kHz neural voice synthesis (Samantha, Daniel, Karen, Moira across 8 languages) or Create -> Sounds for stereo SFX. Export anytime to FLAC, WAV, MP3, M4A, Opus, MIDI, Staff SVG, or 4 Stems.", t, poraui.Text { size: 11.5 })
+            }
+
+            // Card 3: Backend & Looped Transformer Controls
+            v.row("set_bottom_row", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                v.col("bk_card", ui.Box {
+                    w: .Fill, pad: ui.Insets.all(12.0), gap: 8.0
+                    style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 8.0 })
+                }) { mut v =>
+                    poraui.text(mut v, "bk_lbl", "Active Song Backend", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+                    v.row("bk_row", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        poraui.toggle_button(mut v, "bk_mlx", "MLX (Apple Silicon)", b.active_backend == .Mlx, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetBackend { kind: .Mlx })
+                        poraui.toggle_button(mut v, "bk_synth", "Blood Synth (Offline CPU)", b.active_backend == .Synth, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetBackend { kind: .Synth })
+                        poraui.toggle_button(mut v, "bk_cpp", "audio.cpp (GGUF)", b.active_backend == .AudioCpp, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetBackend { kind: .AudioCpp })
+                        poraui.toggle_button(mut v, "bk_api", "ACE Music API", b.active_backend == .AceApi, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetBackend { kind: .AceApi })
+                    }
+                    v.row("host_chips", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        poraui.chip(mut v, "c_say", if hc.has_say { "Speech TTS: macOS say (48 kHz)" } else { "Speech TTS: Blood Formant" }, t, poraui.Chip { size: .Sm, color: if hc.has_say { .Success } else { .Default } })
+                        poraui.chip(mut v, "c_ff", if hc.has_ffmpeg { "Transcode: ffmpeg Ready" } else { "Transcode: FLAC/WAV" }, t, poraui.Chip { size: .Sm, color: if hc.has_ffmpeg { .Success } else { .Default } })
+                    }
+                }
+
+                v.col("loop_card", ui.Box {
+                    w: .Fill, pad: ui.Insets.all(12.0), gap: 8.0
+                    style: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 8.0 })
+                }) { mut v =>
+                    poraui.text(mut v, "loop_lbl", "Looped Qwen3.5 2B (${tf.effective_layers()} Effective Layers · ${tf.passes} Passes)", t, poraui.Text { size: 13.0, face: ui.FACE_BOLD })
+                    v.row("prec_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        poraui.text(mut v, "prec_lbl", "Precision:", t, poraui.Text { size: 12.0 })
+                        poraui.toggle_button(mut v, "pr_4", "4-bit", tf.precision == .Int4, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPrecision { prec: .Int4 })
+                        poraui.toggle_button(mut v, "pr_8", "8-bit", tf.precision == .Int8, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPrecision { prec: .Int8 })
+                        poraui.toggle_button(mut v, "pr_bf16", "BF16", tf.precision == .Bf16, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPrecision { prec: .Bf16 })
+                        poraui.toggle_button(mut v, "dspark_btn", if tf.dspark_enabled { "DSpark: ON" } else { "DSpark: OFF" }, tf.dspark_enabled, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .ToggleDspark)
+                    }
+                    poraui.text(mut v, "arch_meta", "25 Hz tokens (32,768 vocab) · 16 DiT steps · 48 kHz stereo · 768f (30.72 s) windows.", t, poraui.Text { size: 10.5 })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_player_bar(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = studio_palette(s.dark)
+    let cur = s.current_song()
+    let ratio = if cur.plan.duration > 0 { std.num.clamp(s.play_pos_s / cur.plan.duration.to_f64(), 0.0, 1.0) } else { 0.0 }
+
+    v.row("player_bar", ui.Box {
+        w: .Fill, h: .Fixed(56.0)
+        pad: ui.Insets.xy(14.0, 7.0), gap: 10.0, align: .Center
+        style: v.style(ui.Style { bg: .Some(p.chrome), border: .Some(p.border), border_w: 1.0 })
+    }) { mut v =>
+        v.row("pl_ctrl", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            poraui.button(mut v, "prev_btn", "Prev", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .PrevTrack)
+            poraui.button(mut v, "play_btn", if s.playing { "Pause" } else { "Play" }, t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm }, .TogglePlay)
+            poraui.button(mut v, "next_btn", "Next", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .NextTrack)
+        }
+
+        v.col("pl_info", ui.Box { w: .Fixed(260.0), gap: 1.0 }) { mut v =>
+            poraui.text(mut v, "pl_title", cur.title, t, poraui.Text { size: 12.0, face: ui.FACE_BOLD })
+            poraui.text(mut v, "pl_sub", s.status_msg, t, poraui.Text { size: 10.0 })
+        }
+
+        poraui.text(mut v, "t_cur", fmt_mmss(s.play_pos_s), t, poraui.Text { size: 11.0 })
+        poraui.slider(mut v, "seek_sl", "Position", ratio.to_f32(), t, poraui.Slider { min: 0.0, max: 1.0, step: 0.01, width: 380.0, show_label: false }) { val => .Seek { ratio: val.to_f64() } }
+        poraui.text(mut v, "t_tot", fmt_mmss(cur.plan.duration.to_f64()), t, poraui.Text { size: 11.0 })
+
+        v.row("vol_box", ui.Box { w: .Fixed(140.0), gap: 6.0, align: .Center }) { mut v =>
+            poraui.text(mut v, "vol_lbl", "Vol", t, poraui.Text { size: 11.0 })
+            poraui.slider(mut v, "vol_sl", "Volume", s.volume.to_f32(), t, poraui.Slider { min: 0.0, max: 1.0, step: 0.05, width: 92.0, show_label: false }) { val => .SetVolume { vol: val.to_f64() } }
+        }
+    }
+}
+
+priv fn draw_modals_and_toasts(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    match s.modal {
+        .GenerateOptions => {
+            poraui.modal(
+                mut v, "modal_gen_opts", "Generation Settings (ACE Music V1 Flash)", t,
+                poraui.Panel { width: 480.0, padding: 18.0, gap: 12.0 },
+                .CloseModal
+            ) { mut v =>
+                poraui.text(mut v, "mo_desc", "Looped transformer passes, streaming windows, and DiT flow-matching defaults.", t, poraui.Text { size: 12.0 })
+                v.row("mo_passes", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    poraui.toggle_button(mut v, "mp_1", "1 Pass (24L)", s.draft_passes == 1, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPasses { passes: 1 })
+                    poraui.toggle_button(mut v, "mp_2", "2 Passes (32L)", s.draft_passes == 2, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPasses { passes: 2 })
+                    poraui.toggle_button(mut v, "mp_3", "3 Passes (40L)", s.draft_passes == 3, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .SetPasses { passes: 3 })
+                }
+                poraui.toggle_button(mut v, "mo_stream", if s.draft_stream { "Play While Generating: ON" } else { "Whole-Song Render" }, s.draft_stream, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .ToggleStream)
+                poraui.button(mut v, "mo_close", "Done", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm }, .CloseModal)
+            }
+        }
+        .ExportModal => {
+            let cur = s.current_song()
+            poraui.modal(
+                mut v, "modal_export", "Export '${cur.title}'", t,
+                poraui.Panel { width: 560.0, padding: 18.0, gap: 10.0 },
+                .CloseModal
+            ) { mut v =>
+                poraui.text(mut v, "ex_sub", "Saves into ${s.host_caps.exports_dir}", t, poraui.Text { size: 11.5 })
+                v.row("ex_btns1", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    poraui.button(mut v, "ex_flac", "FLAC", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm }, .RequestExport { kind: "flac" })
+                    poraui.button(mut v, "ex_wav", "WAV", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "wav" })
+                    poraui.button(mut v, "ex_mp3", "MP3 320k", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "mp3" })
+                    poraui.button(mut v, "ex_m4a", "M4A AAC", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "m4a" })
+                    poraui.button(mut v, "ex_opus", "Opus", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "opus" })
+                    poraui.button(mut v, "ex_ogg", "Ogg", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "ogg" })
+                }
+                v.row("ex_btns2", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    poraui.button(mut v, "ex_stems", "4 Stems", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "stems" })
+                    poraui.button(mut v, "ex_midi", "MIDI (.mid)", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "midi" })
+                    poraui.button(mut v, "ex_svg", "Staff SVG", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "svg" })
+                    poraui.button(mut v, "ex_json", "Inputs JSON", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "inputs" })
+                    poraui.button(mut v, "ex_cover", "Cover PNG", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "cover" })
+                    poraui.button(mut v, "ex_video", "Video PNG", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .RequestExport { kind: "video" })
+                }
+                poraui.button(mut v, "ex_open_dir", "Open Exports Folder", t, poraui.Button { variant: .Ghost, size: .Sm, radius: .Sm }, .RequestExport { kind: "open_exports" })
+            }
+        }
+        _ => ()
+    }
+    poraui.toast_region(mut v, "toasts", s.toasts.view_of(), t) { key => .DismissToast { key: key.clone() } }
+}
+
+/// Root view of Blood Music (`hmusic_ui`).
+pub fn draw_app(s: Model, mut v: ui.View<Msg>) {
+    let p = studio_palette(s.dark)
+    v.stack("root_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("shell", ui.Box {
+            w: .Fill, h: .Fill
+            style: v.style(ui.Style { bg: .Some(p.well) })
+        }) { mut v =>
+            draw_top_bar(s, mut v)
+            v.row("workspace_body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                match s.active_tab {
+                    0 => {
+                        draw_create_composer(s, mut v)
+                        draw_library_pane(s, mut v)
+                        draw_current_song_pane(s, mut v)
+                    }
+                    1 => draw_studio_view(s, mut v)
+                    2 => draw_spin_view(s, mut v)
+                    3 => draw_visuals_view(s, mut v)
+                    4 => draw_editor_view(s, mut v)
+                    5 => draw_prompts_view(s, mut v)
+                    _ => draw_settings_view(s, mut v)
+                }
+            }
+            draw_player_bar(s, mut v)
+        }
+        draw_modals_and_toasts(s, mut v)
+    }
+}
+
+impl ui.App<Msg> for Model {
+    fn draw(s: Model, mut v: ui.View<Msg>) {
+        draw_app(s, mut v)
+    }
+
+    fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        handle_msg(mut s, msg)
+    }
+}

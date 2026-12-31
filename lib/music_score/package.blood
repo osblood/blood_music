@@ -1,0 +1,8 @@
+/// `music_score`: ABC notation parser, formatter, transposer, octave shifter,
+/// chord progression generator, and MIDI-style note event compiler.
+Package {
+    name: "music_score"
+    deps: [
+        Dep { name: "music_core", source: .Path { path: "../music_core" } }
+    ]
+}

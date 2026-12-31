@@ -1,0 +1,53 @@
+/// Unit tests for `music_score`.
+namespace music_score
+
+test "midi to hz and abc conversion" {
+    assert(std.f64.abs(midi_to_hz(69) - 440.0) < 0.001)
+    assert(std.f64.abs(midi_to_hz(60) - 261.6256) < 0.01)
+    assert(midi_to_abc(60) == "C")
+    assert(midi_to_abc(61) == "^C")
+    assert(midi_to_abc(72) == "c")
+    assert(midi_to_abc(84) == "c'")
+    assert(midi_to_abc(48) == "C,")
+}
+
+test "parse abc score and transpose" {
+    let raw = "X:1\nT:Harbor Breeze\nM:4/4\nL:1/4\nQ:1/4=116\nK:C major\n\"C\"C E G c | \"Am\"A E C2 |]\n"
+    let s = parse_abc(raw)
+    assert(s.title == "Harbor Breeze")
+    assert(s.tempo_bpm == 116)
+    assert(s.notes.len() == 7)
+    assert(s.notes[0].midi_pitch == 60)
+    assert(s.notes[0].chord == "C")
+    assert(s.notes[3].midi_pitch == 72)
+
+    let up = s.transpose(2)
+    assert(up.key == "D major")
+    assert(up.notes[0].midi_pitch == 62)
+
+    let oct = s.shift_octave(-1)
+    assert(oct.notes[0].midi_pitch == 48)
+}
+
+test "generate deterministic abc from plan" {
+    let plan = music_core.SongPlan {
+        caption: "City pop with saxophone"
+        bpm: 118
+        keyscale: "F major"
+        timesignature: "4"
+        duration: 24
+        language: "en"
+    }
+    let a = generate_abc_from_plan("Neon Drive", plan, "[Verse]\nCity lights\n[Chorus]\nKeep moving", 77)
+    let b = generate_abc_from_plan("Neon Drive", plan, "[Verse]\nCity lights\n[Chorus]\nKeep moving", 77)
+    assert(a.notes.len() > 16)
+    assert(a.to_abc() == b.to_abc())
+    assert(a.to_abc().contains("Q:1/4=118"))
+
+    let mid = encode_midi_bytes(a)
+    assert(mid.len() > 30)
+    assert(mid[0] == 'M' && mid[1] == 'T' && mid[2] == 'h' && mid[3] == 'd')
+
+    let svg = render_staff_svg(a)
+    assert(svg.starts_with("<svg") && svg.contains("Neon Drive") && svg.contains("</svg>"))
+}

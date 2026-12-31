@@ -1,0 +1,106 @@
+/// Hostless PoraUI `poraui.scene.Harness` workflow tests for `hmusic_ui` across all 7 workspaces.
+namespace hmusic_ui
+
+test "create workflow: preview plan, generate song, retake, remix, speech, sfx, delete, and toggle theme" {
+    let model = Model.from_session(music_engine.Session.demo(), true)
+    let initial_count = model.session.songs.len()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 820.0, true)
+    h.redraw()
+
+    assert(h.click("root_stack/shell/workspace_body/composer_pane/gen_actions/preview_plan_btn"))
+    h.redraw()
+    assert(h.model.previewed_plan is .Some(_))
+
+    assert(h.click("root_stack/shell/workspace_body/composer_pane/gen_actions/generate_btn"))
+    h.redraw()
+    assert(h.model.session.songs.len() == initial_count + 1)
+
+    assert(h.click("root_stack/shell/workspace_body/detail_pane/hero_row/hero_meta/cur_actions1/retake_btn"))
+    h.redraw()
+    assert(h.model.session.songs.len() == initial_count + 2)
+
+    assert(h.click("root_stack/shell/workspace_body/detail_pane/hero_row/hero_meta/cur_actions2/remix_btn"))
+    h.redraw()
+    assert(h.model.session.songs.len() == initial_count + 3)
+
+    // Switch to Speech task (keeps its own independent draft!) and synthesize
+    assert(h.click("root_stack/shell/workspace_body/composer_pane/task_row/tk_speech"))
+    h.redraw()
+    assert(h.model.task_kind == .Speech)
+    assert(h.click("root_stack/shell/workspace_body/composer_pane/gen_actions/generate_btn"))
+    h.redraw()
+    assert(h.model.session.songs.len() == initial_count + 4)
+
+    // Switch to Sounds (SFX) task and generate an SFX clip
+    assert(h.click("root_stack/shell/workspace_body/composer_pane/task_row/tk_sfx"))
+    h.redraw()
+    assert(h.model.task_kind == .Sound)
+    assert(h.click("root_stack/shell/workspace_body/composer_pane/gen_actions/generate_btn"))
+    h.redraw()
+    assert(h.model.session.songs.len() == initial_count + 5)
+
+    // Switch back to Songs and verify song draft was preserved!
+    assert(h.click("root_stack/shell/workspace_body/composer_pane/task_row/tk_song"))
+    h.redraw()
+    assert(h.model.draft_title == "Midnight Saxophone")
+
+    assert(h.click("root_stack/shell/topbar/theme_btn"))
+    h.redraw()
+    assert(!h.model.dark)
+}
+
+test "studio, spin, visuals, editor, and prompts workflows" {
+    // Studio: transpose + voice conversion + stem mute + apply editable ABC
+    let m1 = scene("studio", true)
+    let h1 = poraui.scene.Harness.open<Model, Msg>(move m1, 1280.0, 820.0, true)
+    h1.redraw()
+    let orig_key = h1.model.current_song().plan.keyscale
+    assert(h1.click("root_stack/shell/workspace_body/studio_view/st_top/tr_up"))
+    h1.redraw()
+    assert(h1.model.current_song().plan.keyscale != orig_key)
+    assert(h1.click("root_stack/shell/workspace_body/studio_view/st_bottom/mixer_card/stem_row_0/st_mute_0"))
+    h1.redraw()
+    assert(h1.model.current_song().stems[0].muted)
+    assert(h1.click("root_stack/shell/workspace_body/studio_view/st_bottom/st_right_col/vc_card/vc_row/vc_sop"))
+    h1.redraw()
+    assert(h1.model.current_song().voice_preset == .FemaleSoprano)
+    assert(h1.click("root_stack/shell/workspace_body/studio_view/st_bottom/st_right_col/st_abc_card/st_abc_top/apply_abc_btn"))
+    h1.redraw()
+
+    // Spin: spin next track
+    let m2 = scene("spin", true)
+    let h2 = poraui.scene.Harness.open<Model, Msg>(move m2, 1280.0, 820.0, true)
+    h2.redraw()
+    let before = h2.model.session.spin.history_ids.len()
+    assert(h2.click("root_stack/shell/workspace_body/spin_view/spin_left/spin_btns/spin_next_btn"))
+    h2.redraw()
+    assert(h2.model.session.spin.history_ids.len() == before + 1)
+
+    // Visuals: change theme, aspect ratio, and draw 4 covers
+    let m3 = scene("visuals", true)
+    let h3 = poraui.scene.Harness.open<Model, Msg>(move m3, 1280.0, 820.0, true)
+    h3.redraw()
+    assert(h3.click("root_stack/shell/workspace_body/visuals_view/vis_right/vt_r1/vt_vn"))
+    h3.redraw()
+    assert(h3.model.video_theme == .VinylOrbit)
+    assert(h3.click("root_stack/shell/workspace_body/visuals_view/vis_right/asp_row/asp_9"))
+    h3.redraw()
+    assert(h3.model.video_aspect == "9:16")
+    assert(h3.click("root_stack/shell/workspace_body/visuals_view/vis_left/vis_exp_row/vis_draw4"))
+    h3.redraw()
+
+    // Editor: split clip at playhead, mute track 0, & normalize loudness
+    let m4 = scene("editor", true)
+    let h4 = poraui.scene.Harness.open<Model, Msg>(move m4, 1280.0, 820.0, true)
+    h4.redraw()
+    let before_clips = h4.model.session.editor.total_clips()
+    assert(h4.click("root_stack/shell/workspace_body/editor_view/ed_bar/ed_split_btn"))
+    h4.redraw()
+    assert(h4.model.session.editor.total_clips() == before_clips + 1)
+    assert(h4.click("root_stack/shell/workspace_body/editor_view/ed_bar/ed_norm_btn"))
+    h4.redraw()
+    assert(h4.model.session.editor.loudness_normalized)
+    assert(h4.click("root_stack/shell/workspace_body/editor_view/ed_tracks/tr_lane_0/tr_hdr_0/trm_0"))
+    h4.redraw()
+    assert(h4.model.session.editor.tracks[0].muted)
+}

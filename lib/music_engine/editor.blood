@@ -1,0 +1,155 @@
+/// Multi-track Music & Video Timeline Editor (Songs, Stems, Speech, SFX, Visual Themes, Captions).
+namespace music_engine
+
+/// A clip placed on a track in the Blood Music Multi-Track Editor.
+@derive(std.Json)
+pub struct EditorClip {
+    pub id: str
+    pub label: str
+    pub source_song_id: str = ""
+    /// `"theme" | "audio" | "stem" | "speech" | "sfx" | "caption"`
+    pub kind: str = "audio"
+    pub start_s: f64 = 0.0
+    pub duration_s: f64 = 12.0
+    pub gain_db: f64 = 0.0
+    pub speed: f64 = 1.0
+    pub transition: str = "Cross Dissolve"
+    pub effect: str = "None"
+    pub enabled: bool = true
+}
+
+/// One lane in the Multi-Track Editor.
+@derive(std.Json)
+pub struct EditorTrack {
+    pub id: str
+    pub name: str
+    /// `"visual" | "audio" | "caption"`
+    pub lane_kind: str = "audio"
+    pub muted: bool = false
+    pub solo: bool = false
+    pub volume_db: f64 = 0.0
+    pub clips: Vec<EditorClip> = []
+}
+
+/// Multi-track music video & audio arrangement project.
+@derive(std.Json)
+pub struct EditorProject {
+    pub title: str = "Music Video Cut"
+    /// `"16:9" | "9:16" | "1:1"`
+    pub aspect: str = "16:9"
+    pub fps: u32 = 30
+    pub playhead_s: f64 = 4.0
+    pub video_theme: music_audio.VideoTheme = .SpectrumHorizon
+    pub effect: str = "None"
+    pub transition: str = "Cross Dissolve"
+    pub loudness_normalized: bool = false
+    pub next_clip_id: u64 = 10
+    pub tracks: Vec<EditorTrack> = []
+}
+
+/// Build a ready-to-edit default multi-track project seeded from a song.
+pub fn EditorProject.from_song(song: SongRecord) -> EditorProject {
+    let dur = std.num.max(8u32, song.plan.duration).to_f64()
+    let half = dur * 0.5
+    EditorProject {
+        title: "${song.title} — Studio Cut"
+        aspect: "16:9"
+        fps: 30
+        playhead_s: 6.0
+        video_theme: song.video_theme
+        tracks: [
+            EditorTrack {
+                id: "V1", name: "V1 · Visuals", lane_kind: "visual",
+                clips: [
+                    EditorClip { id: "c1", label: "${song.video_theme.label()} (Intro)", source_song_id: song.id.clone(), kind: "theme", start_s: 0.0, duration_s: half, transition: "Cross Dissolve" }
+                    EditorClip { id: "c2", label: "Vinyl Orbit (Chorus)", source_song_id: song.id.clone(), kind: "theme", start_s: half, duration_s: half, transition: "Zoom Pulse", effect: "Glow" }
+                ]
+            }
+            EditorTrack {
+                id: "T1", name: "T1 · Lyrics", lane_kind: "caption",
+                clips: [
+                    EditorClip { id: "c3", label: "[Verse 1] Timed Captions", source_song_id: song.id.clone(), kind: "caption", start_s: 2.0, duration_s: half - 2.0 }
+                    EditorClip { id: "c4", label: "[Chorus] Timed Captions", source_song_id: song.id.clone(), kind: "caption", start_s: half, duration_s: half - 2.0 }
+                ]
+            }
+            EditorTrack {
+                id: "A1", name: "A1 · Vocals Stem", lane_kind: "audio",
+                clips: [
+                    EditorClip { id: "c5", label: "${song.title} — Vocals", source_song_id: song.id.clone(), kind: "stem", start_s: 0.0, duration_s: dur }
+                ]
+            }
+            EditorTrack {
+                id: "A2", name: "A2 · Band Stems", lane_kind: "audio",
+                clips: [
+                    EditorClip { id: "c6", label: "${song.title} — Drums + Bass + Harmony", source_song_id: song.id.clone(), kind: "stem", start_s: 0.0, duration_s: dur, gain_db: -1.5 }
+                ]
+            }
+        ]
+    }
+}
+
+/// Split any enabled clip crossing `playhead_s` on track `track_idx`.
+pub fn EditorProject.split_at_playhead(mut ed: EditorProject, track_idx: u64) -> bool {
+    if track_idx >= ed.tracks.len() { return false }
+    let t = ed.playhead_s
+    let out: Vec<EditorClip> = []
+    let did_split = false
+    for clip in ed.tracks[track_idx].clips {
+        let end_s = clip.start_s + clip.duration_s
+        if t > clip.start_s + 0.5 && t < end_s - 0.5 {
+            let left = clip.clone()
+            left.duration_s = t - clip.start_s
+            let right = clip.clone()
+            ed.next_clip_id += 1
+            right.id = "c_${ed.next_clip_id}"
+            right.label = "${clip.label} (B)"
+            right.start_s = t
+            right.duration_s = end_s - t
+            out.push(move left)
+            out.push(move right)
+            did_split = true
+        } else {
+            out.push(clip.clone())
+        }
+    }
+    if did_split { ed.tracks[track_idx].clips = move out }
+    did_split
+}
+
+/// Add a clip onto track `track_idx` at the current playhead.
+pub fn EditorProject.add_clip(mut ed: EditorProject, track_idx: u64, label: str, kind: str, source_song_id: str, duration_s: f64) -> bool {
+    if track_idx >= ed.tracks.len() { return false }
+    ed.next_clip_id += 1
+    ed.tracks[track_idx].clips.push(EditorClip {
+        id: "c_${ed.next_clip_id}"
+        label: label.clone()
+        source_song_id: source_song_id.clone()
+        kind: kind.clone()
+        start_s: ed.playhead_s
+        duration_s: std.num.max(2.0, duration_s)
+        transition: ed.transition.clone()
+        effect: ed.effect.clone()
+    })
+    true
+}
+
+/// Count total clips across all tracks in the editor project.
+pub fn EditorProject.total_clips(ed: EditorProject) -> u64 {
+    let n: u64 = 0
+    for tr in ed.tracks { n += tr.clips.len() }
+    n
+}
+
+/// Toggle mute on track `track_idx`.
+pub fn EditorProject.toggle_track_mute(mut ed: EditorProject, track_idx: u64) -> bool {
+    if track_idx >= ed.tracks.len() { return false }
+    ed.tracks[track_idx].muted = !ed.tracks[track_idx].muted
+    true
+}
+
+/// Remove the last clip on track `track_idx` (if > 0 clips).
+pub fn EditorProject.pop_clip(mut ed: EditorProject, track_idx: u64) -> bool {
+    if track_idx >= ed.tracks.len() || ed.tracks[track_idx].clips.len() == 0 { return false }
+    let _ = try ed.tracks[track_idx].clips.pop()
+    true
+}

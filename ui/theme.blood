@@ -1,0 +1,80 @@
+/// Dark & Light studio theme and exact linear sRGB palette for Blood Music (`hmusic_ui`).
+namespace hmusic_ui
+
+pub fn srgb_byte_to_lin(b: u8) -> f32 {
+    let u = b.to_f32() / 255.0
+    if u <= 0.04045 { u / 12.92 } else { std.f64.pow(((u.to_f64() + 0.055) / 1.055), 2.4).to_f32() }
+}
+
+pub fn ui_hex(r: u8, g: u8, b: u8, a: f32 = 1.0) -> ui.Color {
+    ui.Color { r: srgb_byte_to_lin(r), g: srgb_byte_to_lin(g), b: srgb_byte_to_lin(b), a }
+}
+
+pub struct StudioPalette {
+    pub dark: bool
+    pub well: ui.Color
+    pub chrome: ui.Color
+    pub panel: ui.Color
+    pub panel_header: ui.Color
+    pub card: ui.Color
+    pub card_active: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub accent_soft: ui.Color
+    pub emerald: ui.Color
+    pub violet: ui.Color
+    pub amber: ui.Color
+    pub rose: ui.Color
+}
+
+pub fn studio_palette(dark: bool) -> StudioPalette {
+    if dark {
+        StudioPalette {
+            dark: true
+            well: ui_hex(14, 15, 19)
+            chrome: ui_hex(20, 22, 28)
+            panel: ui_hex(24, 26, 33)
+            panel_header: ui_hex(31, 34, 43)
+            card: ui_hex(30, 33, 42)
+            card_active: ui_hex(42, 40, 62)
+            border: ui_hex(46, 50, 64)
+            text: ui_hex(236, 239, 246)
+            muted: ui_hex(146, 154, 172)
+            accent: ui_hex(245, 114, 66)
+            accent_soft: ui_hex(68, 36, 28)
+            emerald: ui_hex(34, 197, 94)
+            violet: ui_hex(139, 92, 246)
+            amber: ui_hex(245, 158, 11)
+            rose: ui_hex(244, 63, 94)
+        }
+    } else {
+        StudioPalette {
+            dark: false
+            well: ui_hex(238, 240, 245)
+            chrome: ui_hex(247, 248, 251)
+            panel: ui_hex(255, 255, 255)
+            panel_header: ui_hex(243, 245, 249)
+            card: ui_hex(248, 249, 252)
+            card_active: ui_hex(255, 242, 236)
+            border: ui_hex(216, 221, 232)
+            text: ui_hex(24, 27, 36)
+            muted: ui_hex(100, 108, 126)
+            accent: ui_hex(228, 88, 38)
+            accent_soft: ui_hex(254, 234, 225)
+            emerald: ui_hex(22, 163, 74)
+            violet: ui_hex(124, 58, 237)
+            amber: ui_hex(217, 119, 6)
+            rose: ui_hex(225, 29, 72)
+        }
+    }
+}
+
+pub fn make_theme(dark: bool) -> poraui.theme.Theme {
+    if dark { poraui.theme.Theme.dark() } else { poraui.theme.Theme.light() }
+}
+
+pub fn window_buttons_spacer() -> f32 {
+    74.0
+}

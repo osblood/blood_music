@@ -1,0 +1,6 @@
+title    = "Blood Music Manual"
+subtitle = "Native Local-First AI Music Studio in Blood (hmusic & hmusic_ui)"
+author   = "Hero Engineering"
+date     = "2026"
+template = "clean-eu"
+formats  = ["pdf", "ebook"]

@@ -1,0 +1,109 @@
+/// Procedural genre-tinted vinyl/aurora album cover artwork generator (ported from `acemusic/artwork.py`).
+namespace music_audio
+
+priv fn lerp_u8(a: u8, b: u8, t: f64) -> u8 {
+    let tc = std.num.clamp(t, 0.0, 1.0)
+    let v = a.to_f64() * (1.0 - tc) + b.to_f64() * tc
+    std.num.clamp(std.f64.round(v).to_i64(), 0i64, 255i64).to_u8()
+}
+
+/// Choose a curated 2-stop cover palette `(r0,g0,b0, r1,g1,b1, ar,ag,ab)` from genre/mood text + seed.
+priv fn artwork_palette(seed: u64, caption: str) -> (u8, u8, u8, u8, u8, u8, u8, u8, u8) {
+    let lo = std.text.ascii_lower_str(caption)
+    if lo.contains("city pop") || lo.contains("synth") || lo.contains("electronic") || lo.contains("house") {
+        return (18u8, 12u8, 42u8, 92u8, 22u8, 118u8, 244u8, 86u8, 198u8)
+    }
+    if lo.contains("jazz") || lo.contains("blues") || lo.contains("soul") || lo.contains("r&b") {
+        return (26u8, 18u8, 14u8, 94u8, 52u8, 24u8, 245u8, 178u8, 66u8)
+    }
+    if lo.contains("rock") || lo.contains("metal") || lo.contains("punk") {
+        return (24u8, 10u8, 14u8, 112u8, 22u8, 28u8, 248u8, 98u8, 62u8)
+    }
+    if lo.contains("gospel") || lo.contains("new age") || lo.contains("ambient") || lo.contains("cinematic") {
+        return (16u8, 20u8, 44u8, 46u8, 36u8, 108u8, 186u8, 148u8, 255u8)
+    }
+    if lo.contains("country") || lo.contains("folk") || lo.contains("acoustic") {
+        return (30u8, 22u8, 16u8, 112u8, 68u8, 36u8, 238u8, 162u8, 92u8)
+    }
+    if lo.contains("reggae") || lo.contains("latin") || lo.contains("lofi") || lo.contains("lo-fi") {
+        return (12u8, 30u8, 32u8, 24u8, 88u8, 76u8, 82u8, 228u8, 176u8)
+    }
+    match seed % 4 {
+        0 => (16u8, 18u8, 36u8, 54u8, 42u8, 122u8, 255u8, 138u8, 76u8)
+        1 => (14u8, 28u8, 36u8, 24u8, 84u8, 112u8, 72u8, 220u8, 208u8)
+        2 => (32u8, 14u8, 28u8, 110u8, 34u8, 78u8, 255u8, 186u8, 92u8)
+        _ => (20u8, 24u8, 32u8, 62u8, 74u8, 104u8, 124u8, 196u8, 255u8)
+    }
+}
+
+/// Render a deterministic procedural album cover (vinyl disc grooves + radial aurora glow + harmonic rings).
+pub fn render_cover_art(seed: u64, caption: str, w: u32, h: u32) -> image.Image {
+    let total = w.to_u64() * h.to_u64() * 4
+    let pixels = Vec.filled<u8>(total, 255u8)
+    if w == 0 || h == 0 { return image.Image { w, h, pixels: move pixels } }
+
+    let (r0, g0, b0, r1, g1, b1, ar, ag, ab) = artwork_palette(seed, caption)
+    let cx = w.to_f64() * 0.5
+    let cy = h.to_f64() * 0.5
+    let rad_max = std.f64.min(cx, cy) * 0.86
+    let phase = (seed % 360).to_f64() * 0.01745329
+
+    for y in 0..h {
+        let fy = y.to_f64() / h.to_f64()
+        let dy = y.to_f64() - cy
+        for x in 0..w {
+            let fx = x.to_f64() / w.to_f64()
+            let dx = x.to_f64() - cx
+            let dist = std.f64.sqrt(dx * dx + dy * dy)
+
+            // Diagonal aurora backdrop gradient + subtle wave
+            let wave = 0.5 + 0.5 * std.f64.sin((fx * 3.1 + fy * 2.2) + phase)
+            let t_bg = std.num.clamp(fx * 0.45 + fy * 0.55 + (wave - 0.5) * 0.18, 0.0, 1.0)
+            let r = lerp_u8(r0, r1, t_bg)
+            let g = lerp_u8(g0, g1, t_bg)
+            let b = lerp_u8(b0, b1, t_bg)
+
+            // Vinyl disc silhouette with concentric harmonic grooves
+            if dist < rad_max {
+                let u = dist / rad_max
+                if u < 0.08 {
+                    // Spindle hole
+                    r = 14u8; g = 15u8; b = 18u8
+                } else if u < 0.30 {
+                    // Center label in accent color
+                    let l_mix = 0.72 + 0.28 * std.f64.cos(u * 14.0)
+                    r = lerp_u8(r1, ar, l_mix)
+                    g = lerp_u8(g1, ag, l_mix)
+                    b = lerp_u8(b1, ab, l_mix)
+                } else {
+                    // Dark vinyl body with iridescent groove sheen
+                    let angle = std.f64.atan2(dy, dx) + phase
+                    let sheen = std.f64.pow(0.5 + 0.5 * std.f64.cos(angle * 2.0), 4.0)
+                    let groove = 0.5 + 0.5 * std.f64.sin(u * 72.0)
+                    let v_mix = std.num.clamp(sheen * 0.42 + groove * 0.08, 0.0, 0.65)
+                    r = lerp_u8(16u8, ar, v_mix)
+                    g = lerp_u8(18u8, ag, v_mix)
+                    b = lerp_u8(22u8, ab, v_mix)
+                }
+            } else if dist < rad_max + 3.0 {
+                // Crisp glowing rim
+                r = lerp_u8(r, ar, 0.6)
+                g = lerp_u8(g, ag, 0.6)
+                b = lerp_u8(b, ab, 0.6)
+            }
+
+            let idx = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+            pixels[idx] = r
+            pixels[idx + 1] = g
+            pixels[idx + 2] = b
+            pixels[idx + 3] = 255u8
+        }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// Encode procedural album cover art directly to PNG bytes.
+pub fn encode_cover_png(seed: u64, caption: str, w: u32, h: u32) -> Vec<u8> fails { AudioError } {
+    let img = render_cover_art(seed, caption, w, h)
+    image.png_encode(img) catch { _ => fail AudioError { detail: "PNG cover encoding failed" } }
+}

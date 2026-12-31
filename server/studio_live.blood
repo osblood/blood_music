@@ -1,0 +1,51 @@
+/// Implementation of the `blood_music.studio` OSchema domain.
+namespace music_server.studio
+
+priv fn studio_fault(kind: FailedKind, detail: str) -> rpcbin.Fault {
+    let data = std.json.encode(Failed { kind, detail: .Some(detail.clone()) })
+    rpcbin.declared(0, detail, .Some(data))
+}
+
+pub layer StudioApi.Live: StudioApi needs { rpcbin.Caller, music_server.Store, std.sys.Fs } {
+    fn studio_score_set(request: ScoreUpdate) -> StudioSnapshot fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.update_score(request.song_id, request.abc_score) catch {
+            music_engine.EngineError { detail } => fail studio_fault(.NotFound, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_studio_snapshot(rec)
+    }
+
+    fn studio_transpose(request: TransposeRequest) -> StudioSnapshot fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.transpose_song(request.song_id, request.semitones) catch {
+            music_engine.EngineError { detail } => fail studio_fault(.NotFound, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_studio_snapshot(rec)
+    }
+
+    fn studio_stem_set(request: StemUpdate) -> StudioSnapshot fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.update_stem(request.song_id, request.stem_idx, request.gain_db, request.pan, request.muted, request.solo) catch {
+            music_engine.EngineError { detail } => fail studio_fault(.Invalid, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_studio_snapshot(rec)
+    }
+
+    fn studio_separate(request: StemSeparateRequest) -> std.Vec<str> fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let paths = s.export_stems(request.song_id, request.out_dir, 12) catch {
+            music_engine.EngineError { detail } => fail studio_fault(.Io, detail)
+        }
+        move paths
+    }
+}

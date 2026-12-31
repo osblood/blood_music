@@ -1,0 +1,205 @@
+/// Implementation of the `blood_music.song` OSchema domain.
+namespace music_server.song
+
+priv fn song_fault(kind: FailedKind, detail: str) -> rpcbin.Fault {
+    let data = std.json.encode(Failed { kind, detail: .Some(detail.clone()) })
+    rpcbin.declared(0, detail, .Some(data))
+}
+
+priv fn opts_from_req(req: GenerateRequest) -> music_core.GenerationOptions {
+    music_core.GenerationOptions {
+        model: .Flash
+        backend: .Synth
+        output_mode: music_core.OutputMode.from_str(req.output_mode ?? "score_and_audio")
+        duration_s: req.duration_s ?? 36
+        seed: req.seed ?? 42
+        passes: req.passes ?? 2
+        bpm_override: req.bpm ?? 0
+        key_override: (req.keyscale ?? "").clone()
+        language_override: (req.language ?? "").clone()
+    }
+}
+
+pub layer SongApi.Live: SongApi needs { rpcbin.Caller, music_server.Store, std.sys.Fs } {
+    fn song_plan(request: GenerateRequest) -> SongPlanInfo fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let opts = opts_from_req(request)
+        let plan = s.preview_plan(request.caption, request.lyrics ?? "", opts) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Invalid, detail)
+        }
+        SongPlanInfo {
+            caption: plan.caption.clone()
+            bpm: plan.bpm
+            keyscale: plan.keyscale.clone()
+            timesignature: plan.timesignature.clone()
+            duration: plan.duration
+            language: plan.language.clone()
+            yaml: plan.to_yaml()
+        }
+    }
+
+    fn song_generate(request: GenerateRequest) -> SongDetail fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let opts = opts_from_req(request)
+        let rec = s.generate_song(request.title ?? "", request.caption, request.lyrics ?? "", opts, "", "original") catch {
+            music_engine.EngineError { detail } => fail song_fault(.Invalid, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_detail(rec)
+    }
+
+    fn song_list() -> std.Vec<SongSummary> fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let out: Vec<SongSummary> = []
+        for r in s.songs { out.push(music_server.to_summary(r)) }
+        move out
+    }
+
+    fn song_get(song_id: str) -> SongDetail fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let .Some(rec) = s.get_song(song_id) else {
+            fail song_fault(.NotFound, "song not found: $song_id")
+        }
+        music_server.to_detail(rec)
+    }
+
+    fn song_retake(request: RetakeRequest) -> SongDetail fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.retake_song(request.song_id, request.at_s, request.seed ?? 0) catch {
+            music_engine.EngineError { detail } => fail song_fault(.NotFound, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_detail(rec)
+    }
+
+    fn song_replace(request: ReplaceRequest) -> SongDetail fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.replace_section(request.song_id, request.from_s, request.to_s, request.seed ?? 0) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Invalid, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_detail(rec)
+    }
+
+    fn song_remix(request: RemixRequest) -> SongDetail fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.remix_song(request.song_id, request.style, request.bpm ?? 0, false) catch {
+            music_engine.EngineError { detail } => fail song_fault(.NotFound, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_detail(rec)
+    }
+
+    fn song_cover(request: CoverRequest) -> SongDetail fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.cover_song(request.song_id, request.description, "") catch {
+            music_engine.EngineError { detail } => fail song_fault(.NotFound, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_detail(rec)
+    }
+
+    fn song_delete(song_id: str) -> bool fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        if !s.delete_song(song_id) {
+            fail song_fault(.NotFound, "song not found: $song_id")
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        true
+    }
+
+    fn song_export(request: ExportRequest) -> ExportResult fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let fmt = request.format ?? "flac"
+        let bytes = s.export_audio(request.song_id, request.out_path, fmt, 12) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Audio, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        ExportResult { song_id: request.song_id.clone(), out_path: request.out_path.clone(), bytes }
+    }
+
+    fn song_picture(request: ExportRequest) -> ExportResult fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let bytes = s.export_cover(request.song_id, request.out_path, 480) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Io, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        ExportResult { song_id: request.song_id.clone(), out_path: request.out_path.clone(), bytes }
+    }
+
+    fn song_midi(request: ExportRequest) -> ExportResult fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let bytes = s.export_midi(request.song_id, request.out_path) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Io, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        ExportResult { song_id: request.song_id.clone(), out_path: request.out_path.clone(), bytes }
+    }
+
+    fn song_staff_svg(request: ExportRequest) -> ExportResult fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let bytes = s.export_staff_svg(request.song_id, request.out_path) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Io, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        ExportResult { song_id: request.song_id.clone(), out_path: request.out_path.clone(), bytes }
+    }
+
+    fn song_video(request: VideoFrameRequest) -> ExportResult fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let vt = music_audio.VideoTheme.from_str(request.theme ?? "spectrum_horizon")
+        let bytes = s.export_video_frame(request.song_id, vt, request.aspect ?? "16:9", request.out_path) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Io, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        ExportResult { song_id: request.song_id.clone(), out_path: request.out_path.clone(), bytes }
+    }
+
+    fn song_speech(request: SpeechRequest) -> SongDetail fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let vp = music_audio.VoicePreset.from_str(request.voice ?? "female_soprano")
+        let rec = s.generate_speech(request.title ?? "", request.text, vp, request.language ?? "en", request.speed ?? 1.0) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Invalid, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_detail(rec)
+    }
+
+    fn song_sfx(request: SfxRequest) -> SongDetail fails { rpcbin.Fault } {
+        let _ = music_server.require_caller()?
+        let s = music_server.Store.snapshot()
+        let rec = s.generate_sfx(request.title ?? "", request.description, request.duration_s ?? 4, request.seed ?? 42) catch {
+            music_engine.EngineError { detail } => fail song_fault(.Invalid, detail)
+        }
+        s.commands_run += 1
+        music_server.Store.replace(move s)
+        music_server.to_detail(rec)
+    }
+}

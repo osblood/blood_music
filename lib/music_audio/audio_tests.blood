@@ -1,0 +1,53 @@
+/// Unit tests for `music_audio`.
+namespace music_audio
+
+test "synthesize 48khz stems, mix, meter, and encode wav + flac" {
+    let plan = music_core.SongPlan {
+        caption: "Warm jazz piano with upright bass and brushed drums"
+        bpm: 112
+        keyscale: "F major"
+        timesignature: "4"
+        duration: 4
+        language: "en"
+    }
+    let score = music_score.generate_abc_from_plan("Midnight Brew", plan, "[Verse]\nRain on glass", 99)
+    let stems = synthesize_stems(plan, score, 99, 2)
+    assert(stems.vocals.sample_rate == 48000)
+    assert(stems.vocals.frames() == 96000)
+    assert(stems.vocals.all_finite())
+
+    let tracks = default_stem_tracks()
+    let mix = mix_stems(stems, tracks)
+    assert(mix.frames() == 96000)
+    assert(mix.all_finite())
+
+    let m = measure_audio(mix)
+    assert(m.peak_l > 0.05 && m.peak_r > 0.05)
+    assert(m.peak_db > -30.0 && m.peak_db <= 0.1)
+
+    let peaks = waveform_peaks(mix, 32)
+    assert(peaks.len() == 32)
+
+    let wav = encode_wav_bytes(mix) catch { _ => [] }
+    assert(wav.len() > 44)
+    assert(wav[0] == 'R' && wav[1] == 'I' && wav[2] == 'F' && wav[3] == 'F')
+
+    let fl = encode_flac_bytes(mix) catch { _ => [] }
+    assert(fl.len() > 42)
+    assert(fl[0] == 'f' && fl[1] == 'L' && fl[2] == 'a' && fl[3] == 'C')
+}
+
+test "procedural album cover art, speech, sfx, and music video frame" {
+    let png = encode_cover_png(42, "City pop with saxophone", 64, 64) catch { _ => [] }
+    assert(png.len() > 100)
+    assert(png[0] == 0x89u8 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G')
+
+    let sp = synthesize_speech("Hello from Blood Music studio", .FemaleSoprano, 1.0, 4)
+    assert(sp.frames() > 48000 && sp.all_finite())
+
+    let sfx = synthesize_sfx("Rainstorm and distant thunder", 2, 7)
+    assert(sfx.frames() == 96000 && sfx.all_finite())
+
+    let vf = encode_video_frame_png(.SpectrumHorizon, [0.3, 0.7, 0.9, 0.5], 0.35, 42, 160, 90) catch { _ => [] }
+    assert(vf.len() > 100 && vf[0] == 0x89u8 && vf[1] == 'P')
+}

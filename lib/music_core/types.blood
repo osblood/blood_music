@@ -1,0 +1,414 @@
+/// Core domain types, ACE Music V1 Flash model configuration, song plans,
+/// streaming window geometry, and structured lyrics parsing.
+namespace music_core
+
+pub const MUSIC_TOKEN_RATE_HZ: u32 = 25
+pub const MUSIC_TOKEN_VOCAB: u32 = 32768
+pub const AUDIO_SAMPLE_RATE: u32 = 48000
+pub const STREAM_WINDOW_FRAMES: u32 = 768
+pub const STREAM_HOP_FRAMES: u32 = 512
+pub const STREAM_OVERLAP_FRAMES: u32 = 256
+pub const MIN_AUTO_DURATION_S: u32 = 30
+pub const MAX_DURATION_S: u32 = 600
+pub const MAX_PROMPT_CHARS: u64 = 4096
+pub const SYSTEM_PROMPT: str = "# Instruction\nGenerate audio semantic tokens based on the given conditions:\n\n"
+
+/// Execution backend for song generation.
+@derive(Copy, Eq, std.Json)
+pub enum BackendKind {
+    Synth
+    Mlx
+    PyTorch
+    AudioCpp
+    AceApi
+}
+
+pub fn BackendKind.as_str(b: BackendKind) -> str {
+    match b {
+        .Synth => "synth"
+        .Mlx => "mlx"
+        .PyTorch => "pytorch"
+        .AudioCpp => "audiocpp"
+        .AceApi => "acemusic_api"
+    }
+}
+
+pub fn BackendKind.label(b: BackendKind) -> str {
+    match b {
+        .Synth => "Blood Synth (Local CPU)"
+        .Mlx => "MLX (Apple Silicon)"
+        .PyTorch => "PyTorch / vLLM (GPU)"
+        .AudioCpp => "audio.cpp (GGUF)"
+        .AceApi => "ACE Music API (Cloud)"
+    }
+}
+
+pub fn BackendKind.from_str(s: str) -> BackendKind {
+    let lo = std.text.ascii_lower_str(s.trim())
+    match lo {
+        "mlx" => .Mlx
+        "pytorch" | "torch" | "vllm" => .PyTorch
+        "audiocpp" | "audio.cpp" | "cpp" | "gguf" => .AudioCpp
+        "api" | "acemusic_api" | "online" => .AceApi
+        _ => .Synth
+    }
+}
+
+/// Supported model family in the workspace.
+@derive(Copy, Eq, std.Json)
+pub enum ModelFamily {
+    Flash
+    Step15
+    Yue2
+    AudioCpp
+    Synth
+}
+
+pub fn ModelFamily.as_str(m: ModelFamily) -> str {
+    match m {
+        .Flash => "flash"
+        .Step15 => "step15"
+        .Yue2 => "yue2"
+        .AudioCpp => "audiocpp"
+        .Synth => "synth"
+    }
+}
+
+pub fn ModelFamily.label(m: ModelFamily) -> str {
+    match m {
+        .Flash => "ACE Music V1 Flash"
+        .Step15 => "ACE-Step 1.5"
+        .Yue2 => "YuE2"
+        .AudioCpp => "audio.cpp GGUF"
+        .Synth => "Blood Synth 48kHz"
+    }
+}
+
+pub fn ModelFamily.from_str(s: str) -> ModelFamily {
+    let lo = std.text.ascii_lower_str(s.trim())
+    match lo {
+        "flash" | "ace-music-v1-flash" | "v1-flash" => .Flash
+        "step15" | "ace-step-1.5" => .Step15
+        "yue2" => .Yue2
+        "audiocpp" | "gguf" => .AudioCpp
+        _ => .Synth
+    }
+}
+
+/// What the language model outputs for a generation request.
+@derive(Copy, Eq, std.Json)
+pub enum OutputMode {
+    Audio
+    ScoreAndAudio
+    ScoreOnly
+}
+
+pub fn OutputMode.as_str(m: OutputMode) -> str {
+    match m {
+        .Audio => "audio"
+        .ScoreAndAudio => "score_and_audio"
+        .ScoreOnly => "score_only"
+    }
+}
+
+pub fn OutputMode.from_str(s: str) -> OutputMode {
+    let lo = std.text.ascii_lower_str(s.trim())
+    match lo {
+        "score_and_audio" | "score+audio" | "abc" => .ScoreAndAudio
+        "score_only" | "score" => .ScoreOnly
+        _ => .Audio
+    }
+}
+
+/// Quantization / weight precision for the looped LM.
+@derive(Copy, Eq, std.Json)
+pub enum Precision {
+    Int4
+    Int8
+    Bf16
+    Fp16
+}
+
+pub fn Precision.as_str(p: Precision) -> str {
+    match p {
+        .Int4 => "4-bit"
+        .Int8 => "8-bit"
+        .Bf16 => "bf16"
+        .Fp16 => "fp16"
+    }
+}
+
+pub fn Precision.from_str(s: str) -> Precision {
+    let lo = std.text.ascii_lower_str(s.trim())
+    match lo {
+        "8-bit" | "int8" | "q8" => .Int8
+        "bf16" => .Bf16
+        "fp16" => .Fp16
+        _ => .Int4
+    }
+}
+
+/// Lifecycle state of a song generation session.
+@derive(Copy, Eq, std.Json)
+pub enum SongStatus {
+    Queued
+    Planning
+    Scoring
+    Generating
+    Streaming
+    Complete
+    Paused
+    Stopped
+    Failed
+}
+
+pub fn SongStatus.as_str(st: SongStatus) -> str {
+    match st {
+        .Queued => "queued"
+        .Planning => "planning"
+        .Scoring => "scoring"
+        .Generating => "generating"
+        .Streaming => "streaming"
+        .Complete => "complete"
+        .Paused => "paused"
+        .Stopped => "stopped"
+        .Failed => "failed"
+    }
+}
+
+/// Sampling parameters for one stage of the looped LM (`plan`, `abc`, or `music`).
+@derive(Copy, std.Json)
+pub struct SamplingParams {
+    pub temperature: f64 = 1.0
+    pub top_k: u32 = 30
+    pub top_p: f64 = 0.9
+    pub penalty: f64 = 1.0
+    pub window: u32 = 0
+}
+
+pub fn SamplingParams.plan_defaults() -> SamplingParams {
+    SamplingParams { temperature: 1.0, top_k: 30, top_p: 0.9, penalty: 1.0, window: 0 }
+}
+
+pub fn SamplingParams.abc_defaults() -> SamplingParams {
+    SamplingParams { temperature: 0.7, top_k: 30, top_p: 0.9, penalty: 1.005, window: 100 }
+}
+
+pub fn SamplingParams.music_defaults() -> SamplingParams {
+    SamplingParams { temperature: 1.0, top_k: 100, top_p: 0.95, penalty: 1.2, window: 50 }
+}
+
+/// Looped Qwen3.5 2B transformer configuration (prelude -> recurrent block x passes -> coda).
+@derive(Copy, std.Json)
+pub struct LoopedTransformerConfig {
+    pub prelude_layers: u32 = 8
+    pub recurrent_layers: u32 = 8
+    pub coda_layers: u32 = 8
+    /// Recurrent passes: 1 (24 layers), 2 (32 layers, default), or 3 (40 layers).
+    pub passes: u32 = 2
+    /// Gated Linear Attention to Full Attention ratio (3:1 in Qwen3.5 2B Flash).
+    pub gla_per_full_attn: u32 = 3
+    /// DSpark speculative draft model enabled.
+    pub dspark_enabled: bool = true
+    pub precision: Precision = .Int4
+}
+
+pub fn LoopedTransformerConfig.effective_layers(c: LoopedTransformerConfig) -> u32 {
+    let p = std.num.clamp(c.passes, 1u32, 3u32)
+    c.prelude_layers + c.recurrent_layers * p + c.coda_layers
+}
+
+pub fn LoopedTransformerConfig.physical_layers(c: LoopedTransformerConfig) -> u32 {
+    c.prelude_layers + c.recurrent_layers + c.coda_layers
+}
+
+/// Musical plan written in Stage 1 (`<think>...</think>`) before ABC score or music tokens.
+@derive(std.Json)
+pub struct SongPlan {
+    pub caption: str = ""
+    pub bpm: u32 = 120
+    pub keyscale: str = "C major"
+    pub timesignature: str = "4"
+    pub duration: u32 = 30
+    pub language: str = "en"
+}
+
+/// Format language field matching ACE Music V1 Flash's YAML quoting (`"no"` stays a string).
+pub fn plan_language_yaml(lang: str) -> str {
+    let t = lang.trim()
+    if t == "no" || t == "yes" || t == "on" || t == "off" || t == "true" || t == "false" || t.is_empty() {
+        "\"$t\""
+    } else {
+        t.clone()
+    }
+}
+
+/// Serialize a `SongPlan` to the standard ACE Music V1 Flash `plan.yaml` format.
+pub fn SongPlan.to_yaml(p: SongPlan) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("bpm: ${p.bpm}\n")
+    b.push_str("caption: ${p.caption}\n")
+    b.push_str("duration: ${p.duration}\n")
+    b.push_str("keyscale: ${p.keyscale}\n")
+    b.push_str("language: ${plan_language_yaml(p.language)}\n")
+    b.push_str("timesignature: ${p.timesignature}\n")
+    b.to_str() catch { _ => "" }
+}
+
+/// Serialize a `SongPlan` wrapped in `<think>...</think>` for the looped LM chat turn.
+pub fn SongPlan.to_think_block(p: SongPlan) -> str {
+    "<think>\n${p.to_yaml()}</think>"
+}
+
+/// Parse a `plan.yaml` text into a `SongPlan`, ignoring `#` comments and blank lines.
+pub fn SongPlan.from_yaml(text: str) -> SongPlan {
+    let plan = SongPlan {}
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let idx = line.find(":") catch { _ => continue }
+        let key = std.text.ascii_lower_str(line[0..idx].trim())
+        let val = line[idx + 1..line.len()].trim()
+        if val.len() >= 2 && ((val.starts_with("\"") && val.ends_with("\"")) || (val.starts_with("'") && val.ends_with("'"))) {
+            val = val[1..val.len() - 1].clone()
+        }
+        match key {
+            "bpm" => {
+                let parsed: Option<u64> = try std.num.parse_u64(val)
+                if parsed is .Some(v) { plan.bpm = std.num.clamp(v.to_u32(), 40u32, 240u32) }
+            }
+            "caption" => plan.caption = val.clone()
+            "duration" => {
+                let parsed: Option<u64> = try std.num.parse_u64(val)
+                if parsed is .Some(v) { plan.duration = std.num.clamp(v.to_u32(), 5u32, MAX_DURATION_S) }
+            }
+            "keyscale" | "key" => { if !val.is_empty() { plan.keyscale = val.clone() } }
+            "language" | "lang" => { if !val.is_empty() { plan.language = val.clone() } }
+            "timesignature" | "meter" => { if !val.is_empty() { plan.timesignature = val.clone() } }
+            _ => ()
+        }
+    }
+    move plan
+}
+
+/// All generation options accepted by CLI, RPC, and PoraUI settings.
+@derive(std.Json)
+pub struct GenerationOptions {
+    pub model: ModelFamily = .Flash
+    pub backend: BackendKind = .Synth
+    pub output_mode: OutputMode = .ScoreAndAudio
+    pub duration_s: u32 = 30
+    pub seed: u64 = 42
+    pub passes: u32 = 2
+    pub stream: bool = true
+    pub whole_song: bool = false
+    pub no_think: bool = false
+    pub concurrency: u32 = 1
+    pub dit_solver: str = "euler"
+    pub dit_steps: u32 = 16
+    pub dit_guidance: f64 = 3.0
+    pub bpm_override: u32 = 0
+    pub key_override: str = ""
+    pub meter_override: str = ""
+    pub language_override: str = ""
+    pub sampling_plan: SamplingParams = SamplingParams.plan_defaults()
+    pub sampling_abc: SamplingParams = SamplingParams.abc_defaults()
+    pub sampling_music: SamplingParams = SamplingParams.music_defaults()
+}
+
+/// One streaming DiT/decoder window (768 frames = 30.72 s, 256-frame overlap, 512-frame hop).
+@derive(Copy, Eq, std.Json)
+pub struct StreamWindow {
+    pub index: u32
+    pub start_frame: u32
+    pub end_frame: u32
+    pub new_start_frame: u32
+    pub overlap_frames: u32
+}
+
+pub fn StreamWindow.duration_s(w: StreamWindow) -> f64 {
+    (w.end_frame - w.start_frame).to_f64() / MUSIC_TOKEN_RATE_HZ.to_f64()
+}
+
+/// Compute the overlapping DiT streaming windows for a song of `total_frames` (at 25 Hz).
+pub fn compute_stream_windows(total_frames: u32) -> Vec<StreamWindow> {
+    let out: Vec<StreamWindow> = []
+    if total_frames == 0 { return move out }
+    let idx: u32 = 0
+    let start: u32 = 0
+    while start < total_frames {
+        let end = std.num.min(total_frames, start + STREAM_WINDOW_FRAMES)
+        let overlap: u32 = if idx == 0 { 0 } else { STREAM_OVERLAP_FRAMES }
+        let new_start = start + overlap
+        out.push(StreamWindow {
+            index: idx
+            start_frame: start
+            end_frame: end
+            new_start_frame: std.num.min(end, new_start)
+            overlap_frames: overlap
+        })
+        if end >= total_frames { break }
+        start += STREAM_HOP_FRAMES
+        idx += 1
+    }
+    move out
+}
+
+/// A parsed lyrics section (`[Verse 1]`, `[Chorus]`, `[Guitar Solo]`, etc.).
+@derive(std.Json)
+pub struct LyricSection {
+    pub tag: str
+    pub instrumental: bool = false
+    pub lines: Vec<str> = []
+    pub start_s: f64 = 0.0
+    pub end_s: f64 = 0.0
+}
+
+/// Parse structured lyrics into timed sections over `total_duration_s`.
+pub fn parse_lyrics(lyrics: str, total_duration_s: u32) -> Vec<LyricSection> {
+    let sections: Vec<LyricSection> = []
+    let cur_tag = "Verse 1"
+    let cur_lines: Vec<str> = []
+    let has_any_tag = false
+
+    for raw in lyrics.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        if line.starts_with("[") && line.ends_with("]") && line.len() > 2 {
+            if has_any_tag || cur_lines.len() > 0 {
+                let instr = cur_lines.len() == 0
+                sections.push(LyricSection { tag: cur_tag.clone(), instrumental: instr, lines: cur_lines.clone() })
+                cur_lines.clear()
+            }
+            cur_tag = line[1..line.len() - 1].trim().clone()
+            has_any_tag = true
+        } else {
+            cur_lines.push(line.clone())
+        }
+    }
+    if has_any_tag || cur_lines.len() > 0 {
+        let instr = cur_lines.len() == 0
+        sections.push(LyricSection { tag: cur_tag.clone(), instrumental: instr, lines: cur_lines.clone() })
+    }
+    if sections.len() == 0 {
+        sections.push(LyricSection { tag: "Instrumental", instrumental: true, lines: [], start_s: 0.0, end_s: total_duration_s.to_f64() })
+        return move sections
+    }
+
+    // Distribute duration proportionally by section weight (line count + 2 for instrumental breaks).
+    let total_w: f64 = 0.0
+    for s in sections {
+        let w = if s.lines.len() == 0 { 2.0 } else { (s.lines.len() + 1).to_f64() }
+        total_w += w
+    }
+    let dur_f = std.num.max(1u32, total_duration_s).to_f64()
+    let cursor: f64 = 0.0
+    for i in 0..sections.len() {
+        let w = if sections[i].lines.len() == 0 { 2.0 } else { (sections[i].lines.len() + 1).to_f64() }
+        let span = dur_f * (w / total_w)
+        sections[i].start_s = cursor
+        sections[i].end_s = cursor + span
+        cursor += span
+    }
+    move sections
+}

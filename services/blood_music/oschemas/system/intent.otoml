@@ -1,0 +1,12 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_music"
+domain  = "system"
+summary = "Service liveness ping and runtime health summary."
+keywords = ["ping", "health", "status"]
+purposes = [
+  "check liveness of the blood_music service",
+  "read uptime and song count health metrics",
+  "verify headless RPC daemon readiness",
+]

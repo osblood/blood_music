@@ -1,0 +1,24 @@
+# blood_music.song — song generation, editing, and export RPCs
+
+service SongService {
+  version:     "0.1.0"
+  description: "Generate songs, preview plans, list/inspect library tracks, retake/replace/remix/cover, and export FLAC/WAV/artwork."
+  auth:        enforced
+
+  song_plan(request: GenerateRequest)     -> SongPlanInfo  error: Failed @auth("music.song")
+  song_generate(request: GenerateRequest) -> SongDetail    error: Failed @auth("music.song")
+  song_list()                             -> [SongSummary]               @auth("music.song") @readonly
+  song_get(song_id: str)                  -> SongDetail    error: Failed @auth("music.song") @readonly
+  song_retake(request: RetakeRequest)     -> SongDetail    error: Failed @auth("music.song")
+  song_replace(request: ReplaceRequest)   -> SongDetail    error: Failed @auth("music.song")
+  song_remix(request: RemixRequest)       -> SongDetail    error: Failed @auth("music.song")
+  song_cover(request: CoverRequest)       -> SongDetail    error: Failed @auth("music.song")
+  song_delete(song_id: str)               -> bool          error: Failed @auth("music.song")
+  song_export(request: ExportRequest)     -> ExportResult  error: Failed @auth("music.song")
+  song_picture(request: ExportRequest)    -> ExportResult  error: Failed @auth("music.song")
+  song_midi(request: ExportRequest)       -> ExportResult  error: Failed @auth("music.song")
+  song_staff_svg(request: ExportRequest)  -> ExportResult  error: Failed @auth("music.song")
+  song_video(request: VideoFrameRequest)  -> ExportResult  error: Failed @auth("music.song")
+  song_speech(request: SpeechRequest)     -> SongDetail    error: Failed @auth("music.song")
+  song_sfx(request: SfxRequest)           -> SongDetail    error: Failed @auth("music.song")
+}

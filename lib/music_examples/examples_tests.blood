@@ -1,0 +1,25 @@
+/// Unit tests for `music_examples` (200 multilingual prompts).
+namespace music_examples
+
+test "all 200 examples load and find example 009" {
+    let all = all_examples()
+    assert(all.len() == 200)
+    let a = find_example("009")
+    let b = find_example("9")
+    assert(a is .Some(_))
+    assert(b is .Some(_))
+    if a is .Some(ex) {
+        assert(ex.family == "Jazz")
+    }
+    let r = random_example(42)
+    assert(!r.id.is_empty())
+}
+
+test "filter examples by language, family, and query" {
+    let jazz = filter_examples("", "", "jazz")
+    assert(jazz.len() >= 2)
+    let ja = filter_examples("", "ja", "")
+    assert(ja.len() >= 1)
+    let instr = filter_examples("", "instrumental", "")
+    assert(instr.len() >= 1)
+}

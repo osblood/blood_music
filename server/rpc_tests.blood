@@ -1,0 +1,107 @@
+/// End-to-end unit tests for all 5 `blood_music` OSchema RPC domains (`song`, `studio`, `spin`, `library`, `system`).
+namespace music_server
+
+priv fn box_caller() -> rpcbin.SessionInfo {
+    rpcbin.SessionInfo {
+        rpc_session: rpcbin.Bin { bytes: rpcbin.no_session() }
+        box: true
+        admin: true
+        anonymous: false
+        ends_at: rpcbin.Time { secs: 0 }
+    }
+}
+
+test "system, library, song, studio, and spin RPC domains" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, Store.New(0), rpcbin.Caller.Is(box_caller()), AllDomains } {
+        // System domain
+        assert(music_server.system.SystemApi.ping()?)
+        let h = music_server.system.SystemApi.health()?
+        assert(h.song_count == 4)
+
+        // Library domain
+        let exs = music_server.library.LibraryApi.examples_list(music_server.library.ExampleFilter { family: .Some("Jazz") })?
+        assert(exs.len() >= 2)
+        let bi = music_server.library.LibraryApi.backend_info()?
+        assert(bi.effective_layers == 32)
+
+        // Song domain: plan + generate + export FLAC + MIDI + Staff SVG + Video + Speech + SFX
+        let gen_req = music_server.song.GenerateRequest {
+            title: .Some("Starlight Groove")
+            caption: "City pop with saxophone and Fender Rhodes, 118 BPM"
+            lyrics: .Some("[Verse]\nCity lights glowing\n[Chorus]\nKeep moving on")
+            duration_s: .Some(24)
+            seed: .Some(77)
+        }
+        let plan = music_server.song.SongApi.song_plan(gen_req)?
+        assert(plan.bpm > 0 && plan.yaml.contains("bpm:"))
+
+        let created = music_server.song.SongApi.song_generate(gen_req)?
+        assert(created.summary.title == "Starlight Groove")
+        assert(!created.abc_score.is_empty())
+
+        let exp = music_server.song.SongApi.song_export(music_server.song.ExportRequest {
+            song_id: created.summary.id.clone()
+            out_path: "/tmp/starlight.flac"
+            format: .Some("flac")
+        })?
+        assert(exp.bytes > 100)
+
+        let mid = music_server.song.SongApi.song_midi(music_server.song.ExportRequest {
+            song_id: created.summary.id.clone()
+            out_path: "/tmp/starlight.mid"
+            format: .None
+        })?
+        assert(mid.bytes > 30)
+
+        let svg = music_server.song.SongApi.song_staff_svg(music_server.song.ExportRequest {
+            song_id: created.summary.id.clone()
+            out_path: "/tmp/starlight.svg"
+            format: .None
+        })?
+        assert(svg.bytes > 100)
+
+        let vf = music_server.song.SongApi.song_video(music_server.song.VideoFrameRequest {
+            song_id: created.summary.id.clone()
+            theme: .Some("vinyl_orbit")
+            aspect: .Some("16:9")
+            out_path: "/tmp/starlight_frame.png"
+        })?
+        assert(vf.bytes > 100)
+
+        let sp = music_server.song.SongApi.song_speech(music_server.song.SpeechRequest {
+            title: .Some("Intro Narration")
+            text: "Welcome to Blood Music"
+            voice: .Some("soprano")
+            language: .Some("en")
+            speed: .Some(1.0)
+        })?
+        assert(sp.summary.title == "Intro Narration")
+
+        let sfx = music_server.song.SongApi.song_sfx(music_server.song.SfxRequest {
+            title: .Some("Storm")
+            description: "Rainstorm and distant thunder"
+            duration_s: .Some(2)
+            seed: .Some(7)
+        })?
+        assert(sfx.summary.title == "Storm")
+
+        // Studio domain: transpose + stem update + separate
+        let snap = music_server.studio.StudioApi.studio_transpose(music_server.studio.TransposeRequest {
+            song_id: created.summary.id.clone()
+            semitones: 2
+        })?
+        assert(snap.note_count > 0)
+
+        let stem_files = music_server.studio.StudioApi.studio_separate(music_server.studio.StemSeparateRequest {
+            song_id: created.summary.id.clone()
+            out_dir: "/tmp/stems"
+        })?
+        assert(stem_files.len() == 4)
+
+        // Spin domain
+        let st = music_server.spin.SpinApi.spin_toggle(0)?
+        assert(st.ingredients.len() > 0)
+        let next = music_server.spin.SpinApi.spin_next()?
+        assert(!next.song_id.is_empty())
+    }
+}

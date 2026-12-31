@@ -1,0 +1,104 @@
+/// Shared in-memory music library store and caller auth helpers for `blood_music` (`hmusic`).
+namespace music_server
+
+pub const NAME: str = "blood_music"
+pub const VERSION: str = "0.1.0"
+pub const ABOUT: str = "Local-first AI music generation, ABC score studio, 48 kHz multi-stem synthesis, FLAC/WAV export, and Spin radio"
+
+/// Verify the RPC caller holds a valid session (this Hero box, admin, or identified user).
+pub fn require_caller() -> rpcbin.SessionInfo needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = rpcbin.Caller.who()
+    if who.box || who.admin || !who.anonymous { return who }
+    fail rpcbin.Fault { status: 1, code: -32001, text: "authentication required", data: .None }
+}
+
+/// Convert a `music_engine.SongRecord` to wire `SongSummary`.
+pub fn to_summary(r: music_engine.SongRecord) -> music_server.song.SongSummary {
+    music_server.song.SongSummary {
+        id: r.id.clone()
+        title: r.title.clone()
+        caption: r.caption.clone()
+        status: r.status.as_str()
+        bpm: r.plan.bpm
+        keyscale: r.plan.keyscale.clone()
+        timesignature: r.plan.timesignature.clone()
+        duration_s: r.plan.duration
+        language: r.plan.language.clone()
+        origin: r.origin.clone()
+        version: r.version
+        parent_id: r.parent_id.clone()
+        backend_used: r.backend_used.clone()
+        peak_db: r.peak_db.to_f64()
+    }
+}
+
+/// Convert a `music_engine.SongRecord` to wire `SongDetail`.
+pub fn to_detail(r: music_engine.SongRecord) -> music_server.song.SongDetail {
+    music_server.song.SongDetail {
+        summary: to_summary(r)
+        lyrics: r.lyrics.clone()
+        abc_score: r.abc_score.clone()
+        plan_yaml: r.plan.to_yaml()
+        stem_count: r.stems.len()
+    }
+}
+
+/// Convert a `music_engine.SongRecord` to wire `StudioSnapshot`.
+pub fn to_studio_snapshot(r: music_engine.SongRecord) -> music_server.studio.StudioSnapshot {
+    let parsed = music_score.parse_abc(r.abc_score)
+    music_server.studio.StudioSnapshot {
+        song_id: r.id.clone()
+        title: r.title.clone()
+        bpm: r.plan.bpm
+        keyscale: r.plan.keyscale.clone()
+        abc_score: r.abc_score.clone()
+        note_count: parsed.notes.len()
+        peak_db: r.peak_db.to_f64()
+    }
+}
+
+/// Monotonic/wall clock seconds helper for uptime reporting.
+pub fn now_seconds() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000_000
+}
+
+priv struct StoreState {
+    session: music_engine.Session
+    started_at_s: u64 = 0
+}
+
+/// Shareable session store shared across all RPC domain handlers.
+pub shareable service Store {
+    fn snapshot() -> music_engine.Session
+    fn replace(move session: music_engine.Session)
+    fn health(now_s: u64) -> music_server.system.Health
+}
+
+priv fn new_store_mutex(started_at_s: u64) -> std.sync.Mutex<StoreState> {
+    std.sync.Mutex.new(StoreState { session: music_engine.Session.demo(), started_at_s })
+}
+
+pub layer Store.New(started_at_s: u64): Store {
+    let state: std.sync.Mutex<StoreState> = new_store_mutex(started_at_s)
+
+    fn snapshot() -> music_engine.Session {
+        state.with { mut st => st.session.clone() }
+    }
+
+    fn replace(move session: music_engine.Session) {
+        state.with { mut st => st.session = move session }
+    }
+
+    fn health(now_s: u64) -> music_server.system.Health {
+        state.with { mut st =>
+            let up = if now_s >= st.started_at_s { now_s - st.started_at_s } else { 0 }
+            music_server.system.Health {
+                version: VERSION
+                uptime_s: up
+                song_count: st.session.songs.len()
+                spin_count: st.session.spin.history_ids.len()
+                commands_run: st.session.commands_run
+            }
+        }
+    }
+}

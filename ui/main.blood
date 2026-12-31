@@ -1,0 +1,274 @@
+/// `hmusic_ui` entry point: native GPU PoraUI desktop studio with non-blocking real audio playback,
+/// live macOS/Linux Speech TTS, auto-loaded library persistence, `--scene`/`--snap`, and `--debug`.
+namespace hmusic_ui
+
+pub const VERSION: str = "0.1.0"
+
+priv fn wants_capture(args: Vec<str>) -> bool {
+    for a in args {
+        for w in ["--list-scenes", "--scene", "--snap", "--strip", "--out", "--video", "--trace"] {
+            if a == w { return true }
+        }
+    }
+    false
+}
+
+priv fn stop_local_audio() needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("pkill")
+    cmd.args.push("-f")
+    cmd.args.push("blood_music_play.wav")
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("audio stop io: $kind"); return }
+        std.sys.Nonzero { .. } => { return }
+    }
+}
+
+priv fn play_local_audio(mut s: Model) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    stop_local_audio()
+    let cur = s.current_song()
+    let wav_path = "/tmp/blood_music_play.wav"
+    let _ = s.session.export_audio(cur.id, wav_path, "wav", 16) catch {
+        music_engine.EngineError { detail } => { s.push_toast("Play Error", detail, .Danger); return }
+    }
+    // Fully detached stdin/stdout/stderr (`</dev/null >/dev/null 2>&1 &`) so the UI never blocks!
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("(afplay -v ${s.volume} '$wav_path' || paplay '$wav_path' || aplay -q '$wav_path') </dev/null >/dev/null 2>&1 &")
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, .. } => { s.push_toast("Audio Error", "Player I/O ($kind)", .Danger); return }
+        std.sys.Nonzero { .. } => { s.push_toast("Audio Error", "Player returned non-zero", .Danger); return }
+    }
+}
+
+priv fn run_pending_mlx_ops(mut s: Model, now_ns: u64, mut last_poll_ns: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let changed = false
+
+    // 1. Download, start, stop, or refresh MLX model status
+    if s.pending_mlx_download {
+        s.pending_mlx_download = false
+        let _ = music_engine.mlx_start_download(s.host_caps.acemusic_bin, s.host_caps.models_dir)
+        s.model_status = music_engine.mlx_install_status(s.host_caps.acemusic_bin, s.host_caps.models_dir)
+        changed = true
+    }
+    if s.pending_mlx_start {
+        s.pending_mlx_start = false
+        let _ = music_engine.mlx_start_daemon(s.host_caps.acemusic_bin, s.host_caps.models_dir)
+        changed = true
+    }
+    if s.pending_mlx_stop {
+        s.pending_mlx_stop = false
+        let _ = music_engine.mlx_stop_daemon(s.host_caps.acemusic_bin)
+        changed = true
+    }
+    if s.pending_mlx_refresh {
+        s.pending_mlx_refresh = false
+        s.model_status = music_engine.mlx_install_status(s.host_caps.acemusic_bin, s.host_caps.models_dir)
+        s.mlx_info = music_engine.mlx_probe(music_engine.MLX_DEFAULT_URL)
+        changed = true
+    }
+
+    // 2. Submit newly queued song to local MLX daemon (non-blocking POST /api/sessions)
+    if !s.pending_mlx_submit_id.is_empty() {
+        let sid = s.pending_mlx_submit_id.clone()
+        s.pending_mlx_submit_id = ""
+        if s.session.get_song(sid) is .Some(rec) {
+            let rid = music_engine.mlx_submit_song(music_engine.MLX_DEFAULT_URL, rec.caption, rec.lyrics, rec.options) catch {
+                music_engine.EngineError { detail } => {
+                    s.mlx_stage_text = ""
+                    s.push_toast("MLX Submit Failed", detail, .Danger)
+                    return true
+                }
+            }
+            s.active_mlx_song_id = rec.id.clone()
+            s.active_mlx_remote_id = rid.clone()
+            s.active_mlx_seq = 0
+            s.mlx_stage_text = "MLX: Planning..."
+            if s.session.find_index(rec.id) is .Some(idx) {
+                s.session.songs[idx].remote_session_id = rid
+            }
+            last_poll_ns = 0
+            changed = true
+        }
+    }
+
+    // 3. Poll active MLX song generation every 600 ms (non-blocking!)
+    if !s.active_mlx_remote_id.is_empty() && now_ns >= last_poll_ns + 600_000_000 {
+        last_poll_ns = now_ns
+        let upd = music_engine.mlx_poll_events(music_engine.MLX_DEFAULT_URL, s.active_mlx_remote_id, s.active_mlx_seq)
+        if upd.ok {
+            s.active_mlx_seq = upd.last_seq
+            if s.session.find_index(s.active_mlx_song_id) is .Some(idx) {
+                if upd.plan_bpm > 0 { s.session.songs[idx].plan.bpm = upd.plan_bpm }
+                if !upd.plan_key.is_empty() { s.session.songs[idx].plan.keyscale = upd.plan_key.clone() }
+                if upd.plan_duration > 0 { s.session.songs[idx].plan.duration = upd.plan_duration }
+                if !upd.plan_lang.is_empty() { s.session.songs[idx].plan.language = upd.plan_lang.clone() }
+                if !upd.abc_text.is_empty() {
+                    s.session.songs[idx].abc_score = upd.abc_text.clone()
+                    s.sync_studio_abc()
+                    s.tex_dirty = true
+                }
+            }
+            if upd.audio_ready_s > 0.1 {
+                s.mlx_stage_text = "MLX: ${std.f64.round(upd.audio_ready_s).to_u32()}s audio ready..."
+                s.status_msg = s.mlx_stage_text.clone()
+            } else if !upd.stage.is_empty() {
+                s.mlx_stage_text = "MLX: ${upd.stage}..."
+                s.status_msg = s.mlx_stage_text.clone()
+            }
+            if upd.status == "complete" || upd.status == "stopped" {
+                let sid = s.active_mlx_song_id.clone()
+                let rid = s.active_mlx_remote_id.clone()
+                s.active_mlx_song_id = ""
+                s.active_mlx_remote_id = ""
+                s.mlx_stage_text = ""
+                let exp_dir = if s.host_caps.exports_dir.is_empty() { "/tmp/blood_music_exports" } else { s.host_caps.exports_dir.clone() }
+                let wav_path = std.path.join(exp_dir, "${sid}_mlx.wav")
+                let dl = music_engine.mlx_download_audio(music_engine.MLX_DEFAULT_URL, rid, "wav", wav_path) catch {
+                    music_engine.EngineError { detail } => {
+                        s.push_toast("MLX Audio Fetch Failed", detail, .Danger)
+                        return true
+                    }
+                }
+                if dl > 44 && s.session.apply_real_wav(sid, wav_path, "flash_mlx") {
+                    s.session.selected_id = sid
+                    s.play_pos_s = 0.0
+                    s.playing = true
+                    s.play_trigger = true
+                    s.sync_studio_abc()
+                    s.tex_dirty = true
+                    s.push_toast("AI Song Ready (Flash MLX)", "48 kHz studio audio (${dl / 1024} KB) playing now!")
+                }
+            } else if upd.status == "failed" {
+                let err = if upd.error_msg.is_empty() { "MLX generation failed" } else { upd.error_msg }
+                s.active_mlx_song_id = ""
+                s.active_mlx_remote_id = ""
+                s.mlx_stage_text = ""
+                s.push_toast("MLX Failed", err, .Danger)
+            }
+            changed = true
+        }
+    } else if s.active_mlx_remote_id.is_empty() && now_ns >= last_poll_ns + 2_500_000_000 {
+        // 4. Periodically refresh MLX daemon readiness & download progress while idle/downloading/warming
+        last_poll_ns = now_ns
+        let info = music_engine.mlx_probe(music_engine.MLX_DEFAULT_URL)
+        if info.readiness != s.mlx_info.readiness {
+            let was = s.mlx_info.readiness.clone()
+            s.mlx_info = move info
+            if s.mlx_info.readiness == "ready" {
+                s.session.backend.active_backend = .Mlx
+                if was != "ready" {
+                    s.push_toast("Apple MLX Ready", "ACE Music V1 Flash (${s.mlx_info.flash_precision}) loaded on M5 Max!")
+                }
+            }
+            changed = true
+        }
+        if s.active_tab == 6 || s.model_status.downloading_now {
+            let ms = music_engine.mlx_install_status(s.host_caps.acemusic_bin, s.host_caps.models_dir)
+            if ms.models_mb != s.model_status.models_mb || ms.downloading_now != s.model_status.downloading_now || ms.venv_ready != s.model_status.venv_ready || ms.log_tail != s.model_status.log_tail {
+                s.model_status = move ms
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let args = std.os.args()
+
+        // 1. Headless GPU-textured scene capture (`--scene`, `--snap`, `--list-scenes`).
+        if wants_capture(args) {
+            return run_capture()
+        }
+
+        // 2. Standard Hero window flags (`--help`, `--version`, `--info`, `--start --debug`).
+        let about = command_line.About {
+            name: "hmusic_ui"
+            version: VERSION
+            line: "Blood Music native GPU desktop studio (PoraUI, ACE Music V1 Flash)"
+            own: "\nOptions:\n  --list-scenes                    list headless capture scenes\n  --scene <name> --snap <out.png>  capture a deterministic GPU-textured PNG\n"
+            serves: false
+            window: true
+        }
+        if command_line.standard(about, args) is .Some(code) { return code }
+
+        // 3. Probe local host media tools and load persisted library (or demo session).
+        let watch = rpcbin.stop_signals() catch { e => {
+            std.sys.Stdio.eprintln("signals: ${e.kind}")
+            return 1
+        } }
+        defer {
+            stop_local_audio()
+            std.sys.Signals.close(move watch) ?? ()
+        }
+
+        let caps = music_engine.detect_host_media()
+        let loaded_session = if (std.sys.Fs.exists(caps.library_path) ?? false) {
+            music_engine.Session.load_from_disk(caps.library_path) catch {
+                music_engine.EngineError { .. } => music_engine.Session.demo()
+            }
+        } else {
+            music_engine.Session.demo()
+        }
+
+        let s = Model.from_session(move loaded_session, true)
+        s.host_caps = move caps
+        s.model_status = music_engine.mlx_install_status(s.host_caps.acemusic_bin, s.host_caps.models_dir)
+        s.mlx_info = music_engine.mlx_probe(music_engine.MLX_DEFAULT_URL)
+        if s.mlx_info.readiness == "ready" {
+            s.session.backend.active_backend = .Mlx
+            s.status_msg = "MLX Ready — ACE Music V1 Flash (${s.mlx_info.flash_precision}) active"
+        }
+        let last_tick_ns = std.perf.now_ns()
+        let last_mlx_poll_ns: u64 = 0
+        let prev_dark = s.dark
+
+        ui_debug.run_with_window(
+            "Blood Music", 1280.0, 820.0, ui.tokens.Theme.Dark, watch, mut s,
+            { s, mut v => ui.App.draw(s, mut v) },
+            { mut s, move msg, move cmds => { ui.App.on(mut s, msg, mut cmds); cmds } },
+            { mut s, move news =>
+                let changed = false
+                let now_loop = std.perf.now_ns()
+                if news.images.len() > 0 && apply_uploaded_textures(mut s, news.images) {
+                    changed = true
+                }
+                if run_pending_mlx_ops(mut s, now_loop, mut last_mlx_poll_ns) { changed = true }
+                if run_pending_speech_tts(mut s) { changed = true }
+                if run_pending_disk_op(mut s) { changed = true }
+                if s.stop_trigger {
+                    s.stop_trigger = false
+                    stop_local_audio()
+                }
+                if s.play_trigger {
+                    s.play_trigger = false
+                    play_local_audio(mut s)
+                }
+                if s.playing {
+                    let now = std.perf.now_ns()
+                    if now >= last_tick_ns + 100_000_000 {
+                        last_tick_ns = now
+                        let cur = s.current_song()
+                        let max_s = std.num.max(1u32, cur.plan.duration).to_f64()
+                        s.play_pos_s += 0.1
+                        if s.play_pos_s >= max_s {
+                            s.play_pos_s = 0.0
+                            s.playing = false
+                            stop_local_audio()
+                        }
+                        s.tex_dirty = true
+                        changed = true
+                    }
+                }
+                let wish = ui_debug.Wish {}
+                queue_dirty_textures(mut s, mut wish)
+                if s.dark != prev_dark {
+                    prev_dark = s.dark
+                    wish.theme = .Some(if s.dark { .Dark } else { .Light })
+                }
+                ui_debug.Turn { changed, wish }
+            }
+        )
+    }
+}

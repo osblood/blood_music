@@ -1,0 +1,63 @@
+/// Complete 200-entry multilingual example prompt catalog ported from ACE Music V1 Flash (`examples.json`).
+namespace music_examples
+
+/// A ready-to-use song prompt example with genre taxonomy and lyrics.
+@derive(std.Json)
+pub struct ExamplePrompt {
+    pub id: str
+    pub title: str
+    pub language: str
+    pub family: str
+    pub style: str
+    pub bpm: u32
+    pub keyscale: str
+    pub caption: str
+    pub lyrics: str
+}
+
+/// Return all 200 built-in ACE Music V1 Flash example prompts across 31 languages & 28 families.
+pub fn all_examples() -> Vec<ExamplePrompt> {
+    let out: Vec<ExamplePrompt> = []
+    for ex in examples_chunk_1() { out.push(ex.clone()) }
+    for ex in examples_chunk_2() { out.push(ex.clone()) }
+    for ex in examples_chunk_3() { out.push(ex.clone()) }
+    for ex in examples_chunk_4() { out.push(ex.clone()) }
+    move out
+}
+
+/// Pick a deterministic pseudo-random example (Dice button in Create).
+pub fn random_example(seed: u64) -> ExamplePrompt {
+    let all = all_examples()
+    let idx = seed % all.len()
+    all[idx].clone()
+}
+
+/// Find a built-in example by ID (e.g. "009" or "9").
+pub fn find_example(id: str) -> Option<ExamplePrompt> {
+    let want = id.trim()
+    let padded = if want.len() == 1 { "00$want" } else if want.len() == 2 { "0$want" } else { want.clone() }
+    for ex in all_examples() {
+        if ex.id == want || ex.id == padded {
+            return .Some(ex.clone())
+        }
+    }
+    .None
+}
+
+/// Filter all 200 examples by optional keyword query, language code, and/or genre family.
+pub fn filter_examples(query: str, language: str, family: str) -> Vec<ExamplePrompt> {
+    let q = std.text.ascii_lower_str(query.trim())
+    let lang = std.text.ascii_lower_str(language.trim())
+    let fam = std.text.ascii_lower_str(family.trim())
+    let out: Vec<ExamplePrompt> = []
+    for ex in all_examples() {
+        if !lang.is_empty() && lang != "all" && std.text.ascii_lower_str(ex.language) != lang { continue }
+        if !fam.is_empty() && fam != "all" && !std.text.ascii_lower_str(ex.family).contains(fam) { continue }
+        if !q.is_empty() {
+            let hay = std.text.ascii_lower_str("${ex.id} ${ex.title} ${ex.family} ${ex.style} ${ex.language} ${ex.caption}")
+            if !hay.contains(q) { continue }
+        }
+        out.push(ex.clone())
+    }
+    move out
+}

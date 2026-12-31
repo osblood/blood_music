@@ -1,0 +1,35 @@
+# blood_music.studio — ABC score editing, transposition, and multi-stem mixer types
+
+ScoreUpdate = {
+  song_id:   str
+  abc_score: str
+}
+
+TransposeRequest = {
+  song_id:   str
+  semitones: i32
+}
+
+StemUpdate = {
+  song_id:  str
+  stem_idx: u64
+  gain_db:  f64
+  pan:      f64
+  muted:    bool
+  solo:     bool
+}
+
+StemSeparateRequest = {
+  song_id: str
+  out_dir: str
+}
+
+StudioSnapshot = {
+  song_id:    str
+  title:      str
+  bpm:        u32
+  keyscale:   str
+  abc_score:  str
+  note_count: u64
+  peak_db:    f64
+}

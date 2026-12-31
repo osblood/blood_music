@@ -1,0 +1,23 @@
+# blood_music.spin — continuous AI radio state and ingredient controls
+
+SpinIngredientInfo = {
+  index:    u64
+  category: str
+  label:    str
+  active:   bool
+}
+
+SpinStatus = {
+  active:      bool
+  target_bpm:  u32
+  caption:     str
+  history_len: u64
+  ingredients: [SpinIngredientInfo]
+}
+
+SpinNextResult = {
+  song_id: str
+  title:   str
+  caption: str
+  bpm:     u32
+}

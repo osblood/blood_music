@@ -1,0 +1,62 @@
+/// Clean sheet-music staff SVG renderer for `AbcScore` (Export Staff SVG).
+namespace music_score
+
+priv fn xml_esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// Render an `AbcScore` as a printable treble-clef sheet-music SVG document.
+pub fn render_staff_svg(score: AbcScore) -> str {
+    let notes_per_line: u64 = 16
+    let total_notes = std.num.max(1u64, score.notes.len())
+    let rows = (total_notes + notes_per_line - 1) / notes_per_line
+    let row_h: u64 = 110
+    let w: u64 = 920
+    let h: u64 = 92 + rows * row_h
+
+    let b = std.bytes.Bytes.new()
+    b.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$w\" height=\"$h\" viewBox=\"0 0 $w $h\">\n")
+    b.push_str("<rect width=\"100%\" height=\"100%\" fill=\"#faf9f5\"/>\n")
+    b.push_str("<text x=\"460\" y=\"34\" text-anchor=\"middle\" font-family=\"Georgia, serif\" font-size=\"22\" font-weight=\"bold\" fill=\"#18181b\">${xml_esc(score.title)}</text>\n")
+    b.push_str("<text x=\"460\" y=\"56\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#52525b\">Key: ${xml_esc(score.key)} · Meter: ${xml_esc(score.meter)} · Tempo: ${score.tempo_bpm} BPM</text>\n")
+
+    for r in 0..rows {
+        let base_y = 104 + r * row_h
+        // 5 staff lines (E4, G4, B4, D5, F5 -> MIDI 64, 67, 71, 74, 77)
+        for line in 0..5u64 {
+            let ly = base_y + line * 10
+            b.push_str("<line x1=\"44\" y1=\"$ly\" x2=\"876\" y2=\"$ly\" stroke=\"#3f3f46\" stroke-width=\"1\"/>\n")
+        }
+        // Left & right barlines + treble clef marker
+        b.push_str("<line x1=\"44\" y1=\"$base_y\" x2=\"44\" y2=\"${base_y + 40}\" stroke=\"#18181b\" stroke-width=\"2\"/>\n")
+        b.push_str("<line x1=\"876\" y1=\"$base_y\" x2=\"876\" y2=\"${base_y + 40}\" stroke=\"#18181b\" stroke-width=\"2\"/>\n")
+        b.push_str("<text x=\"54\" y=\"${base_y + 34}\" font-family=\"Georgia, serif\" font-size=\"36\" fill=\"#18181b\">G</text>\n")
+
+        let start_i = r * notes_per_line
+        let end_i = std.num.min(score.notes.len(), start_i + notes_per_line)
+        for i in start_i..end_i {
+            let col = i - start_i
+            let nx = 104 + col * 48
+            if col > 0 && (col % 4) == 0 {
+                let bx = nx - 18
+                b.push_str("<line x1=\"$bx\" y1=\"$base_y\" x2=\"$bx\" y2=\"${base_y + 40}\" stroke=\"#71717a\" stroke-width=\"1\"/>\n")
+            }
+            let ev = score.notes[i].clone()
+            if !ev.chord.is_empty() {
+                b.push_str("<text x=\"${nx - 6}\" y=\"${base_y - 14}\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\" fill=\"#c2410c\">${xml_esc(ev.chord)}</text>\n")
+            }
+            if ev.is_rest || ev.midi_pitch < 0 {
+                b.push_str("<rect x=\"${nx - 4}\" y=\"${base_y + 18}\" width=\"8\" height=\"5\" fill=\"#27272a\"/>\n")
+            } else {
+                // Map MIDI 77 (F5) -> base_y, MIDI 64 (E4) -> base_y + 40
+                let offset = ((77 - ev.midi_pitch).to_f64() * 3.1).to_i64()
+                let ny = std.num.clamp(base_y.to_i64() + offset, (base_y.to_i64() - 18), (base_y.to_i64() + 58))
+                b.push_str("<ellipse cx=\"$nx\" cy=\"$ny\" rx=\"6\" ry=\"4.5\" fill=\"#18181b\"/>\n")
+                b.push_str("<line x1=\"${nx + 5}\" y1=\"$ny\" x2=\"${nx + 5}\" y2=\"${ny - 26}\" stroke=\"#18181b\" stroke-width=\"1.4\"/>\n")
+            }
+        }
+    }
+
+    b.push_str("</svg>\n")
+    b.to_str() catch { _ => "" }
+}

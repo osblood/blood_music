@@ -1,0 +1,91 @@
+/// Standard MIDI File (SMF Type 0) binary exporter for `AbcScore` (melody + chords + drums).
+namespace music_score
+
+priv fn push_vlq(mut b: std.bytes.Bytes, val: u32) {
+    let v = val
+    let stack: Vec<u8> = []
+    stack.push((v & 0x7Fu32).to_u8())
+    v = v >> 7
+    while v > 0 {
+        stack.push(((v & 0x7Fu32) | 0x80u32).to_u8())
+        v = v >> 7
+    }
+    let i = stack.len()
+    while i > 0 {
+        i -= 1
+        b.push_byte(stack[i])
+    }
+}
+
+/// Compile an `AbcScore` into a standards-compliant binary `.mid` (SMF Type 0, 480 PPQ).
+pub fn encode_midi_bytes(score: AbcScore) -> Vec<u8> {
+    let ppq: u32 = 480
+    let bpm = std.num.clamp(score.tempo_bpm, 40u32, 240u32)
+    let us_per_quarter: u32 = 60_000_000u32 / bpm
+
+    let trk = std.bytes.Bytes.new()
+    // Meta: Track Name
+    push_vlq(mut trk, 0)
+    trk.push_byte(0xFFu8)
+    trk.push_byte(0x03u8)
+    let title_b = std.bytes.of_str(score.title)
+    let tlen = std.num.min(title_b.len(), 64u64)
+    push_vlq(mut trk, tlen.to_u32())
+    for i in 0..tlen { trk.push_byte(title_b[i]) }
+
+    // Meta: Tempo (FF 51 03 tt tt tt)
+    push_vlq(mut trk, 0)
+    trk.push_byte(0xFFu8)
+    trk.push_byte(0x51u8)
+    trk.push_byte(0x03u8)
+    trk.push_byte(((us_per_quarter >> 16) & 0xFFu32).to_u8())
+    trk.push_byte(((us_per_quarter >> 8) & 0xFFu32).to_u8())
+    trk.push_byte((us_per_quarter & 0xFFu32).to_u8())
+
+    // Program Change: Channel 0 -> Acoustic Grand / Electric Piano (Program 4)
+    push_vlq(mut trk, 0)
+    trk.push_byte(0xC0u8)
+    trk.push_byte(4u8)
+
+    // Emit melody notes sequentially with accurate beat delta ticks
+    let cur_tick: u32 = 0
+    for ev in score.notes {
+        let start_tick = std.f64.round(ev.start_beat * ppq.to_f64()).to_u32()
+        let dur_ticks = std.num.max(60u32, std.f64.round(ev.duration_beats * ppq.to_f64()).to_u32())
+        if ev.is_rest || ev.midi_pitch < 0 { continue }
+        let note = std.num.clamp(ev.midi_pitch, 21i32, 108i32).to_u8()
+        let vel = std.num.clamp(std.f64.round(ev.velocity.to_f64() * 127.0).to_i64(), 24i64, 127i64).to_u8()
+        let delta_on = if start_tick >= cur_tick { start_tick - cur_tick } else { 0u32 }
+        push_vlq(mut trk, delta_on)
+        trk.push_byte(0x90u8)
+        trk.push_byte(note)
+        trk.push_byte(vel)
+
+        let off_dur = if dur_ticks > 20 { dur_ticks - 20 } else { dur_ticks }
+        push_vlq(mut trk, off_dur)
+        trk.push_byte(0x80u8)
+        trk.push_byte(note)
+        trk.push_byte(0u8)
+        cur_tick = start_tick + off_dur
+    }
+
+    // Meta: End of Track (FF 2F 00)
+    push_vlq(mut trk, 0)
+    trk.push_byte(0xFFu8)
+    trk.push_byte(0x2Fu8)
+    trk.push_byte(0x00u8)
+
+    let trk_bytes = std.bytes.Bytes.into_vec(move trk)
+
+    // MThd Header (14 bytes) + MTrk Header (8 bytes) + Track Data
+    let out = std.bytes.Bytes.with_capacity(22 + trk_bytes.len())
+    out.push_str("MThd")
+    out.push_u32_be(6u32)
+    out.push_u16_be(0u16) // Format 0
+    out.push_u16_be(1u16) // 1 track
+    out.push_u16_be(ppq.to_u16())
+    out.push_str("MTrk")
+    out.push_u32_be(trk_bytes.len().to_u32())
+    out.push_bytes(trk_bytes.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -1,0 +1,8 @@
+# blood_music.spin — error type for Spin continuous radio RPCs
+
+FailedKind = "invalid" | "not_found"
+
+Failed = {
+  kind:    FailedKind
+  detail?: str
+}

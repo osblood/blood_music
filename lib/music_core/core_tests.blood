@@ -1,0 +1,81 @@
+/// Unit tests for `music_core`.
+namespace music_core
+
+test "instrumental lyric detection" {
+    assert(is_instrumental_lyric(""))
+    assert(is_instrumental_lyric("   \n  "))
+    assert(is_instrumental_lyric("[Intro - Piano]\n\n[Outro]"))
+    assert(!is_instrumental_lyric("[Verse 1]\nHello morning light"))
+}
+
+test "prompt contract formatting and 4096 limit" {
+    let p = prepare_user_prompt("Warm jazz piano", "") catch { _ => "" }
+    assert(p.contains("# Caption\nWarm jazz piano"))
+    assert(p.contains("# Lyric\n[Instrumental]"))
+
+    let chat = build_chat_prompt(p, true, [0u32, 42u32, 32767u32])
+    assert(chat.starts_with("<|im_start|>system\n"))
+    assert(chat.contains("<|00000|><|00042|><|32767|>"))
+    assert(chat.contains("use_abc: true"))
+}
+
+test "music token round-trip" {
+    assert(format_music_token(0) == "<|00000|>")
+    assert(format_music_token(17) == "<|00017|>")
+    assert(format_music_token(32767) == "<|32767|>")
+    assert(parse_music_token("<|00017|>") == .Some(17u32))
+    assert(parse_music_token("<|32767|>") == .Some(32767u32))
+    assert(parse_music_token("<|32768|>") == .None)
+    assert(parse_music_token("bad") == .None)
+}
+
+test "song plan yaml round-trip and language quoting" {
+    let plan = SongPlan {
+        caption: "City pop with saxophone"
+        bpm: 118
+        keyscale: "F major"
+        timesignature: "4"
+        duration: 45
+        language: "no"
+    }
+    let y = plan.to_yaml()
+    assert(y.contains("language: \"no\""))
+    let back = SongPlan.from_yaml(y)
+    assert(back.bpm == 118)
+    assert(back.duration == 45)
+    assert(back.keyscale == "F major")
+    assert(back.language == "no")
+    assert(back.caption == "City pop with saxophone")
+}
+
+test "looped transformer effective depth" {
+    let c1 = LoopedTransformerConfig { passes: 1 }
+    let c2 = LoopedTransformerConfig { passes: 2 }
+    let c3 = LoopedTransformerConfig { passes: 3 }
+    assert(c1.physical_layers() == 24)
+    assert(c1.effective_layers() == 24)
+    assert(c2.effective_layers() == 32)
+    assert(c3.effective_layers() == 40)
+}
+
+test "streaming window overlap geometry" {
+    // 60 seconds = 1500 frames at 25 Hz:
+    // Window 0: [0, 768), overlap 0
+    // Window 1: [512, 1280), overlap 256
+    // Window 2: [1024, 1500), overlap 256
+    let ws = compute_stream_windows(1500)
+    assert(ws.len() == 3)
+    assert(ws[0].start_frame == 0 && ws[0].end_frame == 768 && ws[0].overlap_frames == 0)
+    assert(ws[1].start_frame == 512 && ws[1].end_frame == 1280 && ws[1].overlap_frames == 256)
+    assert(ws[2].start_frame == 1024 && ws[2].end_frame == 1500 && ws[2].overlap_frames == 256)
+}
+
+test "lyrics section parsing" {
+    let txt = "[Intro]\n\n[Verse 1]\nLine one\nLine two\n\n[Chorus]\nSing out loud"
+    let secs = parse_lyrics(txt, 60)
+    assert(secs.len() == 3)
+    assert(secs[0].tag == "Intro" && secs[0].instrumental)
+    assert(secs[1].tag == "Verse 1" && secs[1].lines.len() == 2)
+    assert(secs[2].tag == "Chorus" && secs[2].lines.len() == 1)
+    assert(secs[2].end_s > 59.0)
+}

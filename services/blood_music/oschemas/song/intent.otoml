@@ -1,0 +1,12 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_music"
+domain  = "song"
+summary = "Generate, plan, retake, replace, remix, cover, inspect, and export songs, speech, SFX, MIDI, SVG, and video frames."
+keywords = ["song", "generate", "plan", "retake", "remix", "cover", "export", "flac", "midi", "speech", "sfx"]
+purposes = [
+  "generate full songs, speech clips, and sound effects",
+  "retake, rewrite, remix, and cover existing songs",
+  "export lossless FLAC, WAV, MIDI, Staff SVG, artwork, and video frames",
+]

@@ -1,0 +1,164 @@
+/// Dedicated 48 kHz stereo Speech (TTS) and Sound Effects (SFX) synthesizers,
+/// plus Voice Conversion / Singing Timbre presets for Studio tracks.
+namespace music_audio
+
+/// Voice timbre presets for Speech and Studio voice conversion.
+@derive(Copy, Eq, std.Json)
+pub enum VoicePreset {
+    Original
+    FemaleSoprano
+    MaleBaritone
+    WarmAlto
+    ChoirStack
+    SynthVocoder
+}
+
+pub fn VoicePreset.as_str(v: VoicePreset) -> str {
+    match v {
+        .Original => "original"
+        .FemaleSoprano => "female_soprano"
+        .MaleBaritone => "male_baritone"
+        .WarmAlto => "warm_alto"
+        .ChoirStack => "choir_stack"
+        .SynthVocoder => "synth_vocoder"
+    }
+}
+
+pub fn VoicePreset.label(v: VoicePreset) -> str {
+    match v {
+        .Original => "Original Vocal"
+        .FemaleSoprano => "Female Soprano"
+        .MaleBaritone => "Male Baritone"
+        .WarmAlto => "Warm Alto"
+        .ChoirStack => "Choir Stack"
+        .SynthVocoder => "Synth Vocoder"
+    }
+}
+
+pub fn VoicePreset.from_str(s: str) -> VoicePreset {
+    let lo = std.text.ascii_lower_str(s.trim())
+    match lo {
+        "female_soprano" | "soprano" | "female" => .FemaleSoprano
+        "male_baritone" | "baritone" | "male" => .MaleBaritone
+        "warm_alto" | "alto" => .WarmAlto
+        "choir_stack" | "choir" => .ChoirStack
+        "synth_vocoder" | "vocoder" | "synth" => .SynthVocoder
+        _ => .Original
+    }
+}
+
+/// Synthesize 48 kHz stereo formant speech cadence from text, voice preset, and speed (`0.5..2.0`).
+pub fn synthesize_speech(text: str, voice: VoicePreset, speed: f64 = 1.0, max_seconds: u32 = 10) -> audio.Buffer {
+    let sr = music_core.AUDIO_SAMPLE_RATE
+    let sp = std.num.clamp(speed, 0.5, 2.0)
+    let words = text.trim().split(" ")
+    let est_s = std.num.clamp(((words.len().to_f64() * 0.42) / sp).to_u32() + 1, 2u32, max_seconds)
+    let frames = est_s.to_u64() * sr.to_u64()
+    let out = audio.Buffer.silent(sr, frames)
+    let base_f0: f64 = match voice {
+        .FemaleSoprano => 245.0
+        .WarmAlto => 205.0
+        .MaleBaritone => 118.0
+        .ChoirStack => 196.0
+        .SynthVocoder => 164.0
+        .Original => 185.0
+    }
+    let two_pi = 6.283185307179586
+    let bytes = std.bytes.of_str(text)
+    let n_chars = std.num.max(1u64, bytes.len())
+    let frames_per_char = std.num.max(1200u64, frames / n_chars)
+
+    for ci in 0..n_chars {
+        let ch = bytes[ci]
+        let f0 = ci * frames_per_char
+        let f1 = std.num.min(frames, f0 + frames_per_char)
+        if f0 >= frames { break }
+        if ch == ' ' || ch == '\n' || ch == ',' || ch == '.' { continue }
+        // Vowel/consonant formant modulation based on character code
+        let pitch_mod = 0.88 + ((ch % 11u8).to_f64() * 0.025)
+        let f_fund = base_f0 * pitch_mod
+        let f_form1 = 520.0 + ((ch % 7u8).to_f64() * 85.0)
+        let f_form2 = 1480.0 + ((ch % 5u8).to_f64() * 210.0)
+        let span = (f1 - f0).to_f64()
+        for f in f0..f1 {
+            let local = (f - f0).to_f64()
+            let u = local / span
+            let t = f.to_f64() / sr.to_f64()
+            let env = if u < 0.15 { u / 0.15 } else if u > 0.8 { (1.0 - u) / 0.2 } else { 1.0 }
+            let sig = (std.f64.sin(two_pi * f_fund * t) * 0.55
+                + std.f64.sin(two_pi * f_form1 * t) * 0.25
+                + std.f64.sin(two_pi * f_form2 * t) * 0.12) * env * 0.28
+            let idx = f * 2
+            out.samples[idx] = soft_clip(sig.to_f32())
+            out.samples[idx + 1] = soft_clip((sig * 0.98).to_f32())
+        }
+    }
+    move out
+}
+
+/// Synthesize 48 kHz stereo procedural sound effects (rain/thunder, ocean, sub drop, synth chime, vinyl cafe, wind).
+@overflow(wrap)
+pub fn synthesize_sfx(description: str, duration_s: u32 = 4, seed: u64 = 42) -> audio.Buffer {
+    let sr = music_core.AUDIO_SAMPLE_RATE
+    let dur = std.num.clamp(duration_s, 1u32, 16u32)
+    let frames = dur.to_u64() * sr.to_u64()
+    let out = audio.Buffer.silent(sr, frames)
+    let lo = std.text.ascii_lower_str(description)
+    let two_pi = 6.283185307179586
+    let rng = seed ^ 0x517CC1B727220A95u64
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+
+    let is_rain = lo.contains("rain") || lo.contains("thunder") || lo.contains("storm") || lo.contains("ocean") || lo.contains("wave") || lo.contains("wind")
+    let is_drop = lo.contains("drop") || lo.contains("boom") || lo.contains("impact") || lo.contains("cinematic")
+    let is_chime = lo.contains("chime") || lo.contains("bell") || lo.contains("arcade") || lo.contains("sci-fi") || lo.contains("magic")
+
+    for f in 0..frames {
+        let t = f.to_f64() / sr.to_f64()
+        let u = f.to_f64() / frames.to_f64()
+        rng = (rng * 6364136223846793005u64) + 1442695040888963407u64
+        let n1 = (((rng >> 33) & 0xFFFFu64).to_f64() / 32768.0) - 1.0
+        rng = (rng * 6364136223846793005u64) + 1442695040888963407u64
+        let n2 = (((rng >> 33) & 0xFFFFu64).to_f64() / 32768.0) - 1.0
+
+        let env = if u < 0.05 { u / 0.05 } else if u > 0.90 { (1.0 - u) / 0.10 } else { 1.0 }
+        let sl: f64 = 0.0
+        let sr_v: f64 = 0.0
+
+        if is_rain {
+            lp_l = lp_l * 0.94 + n1 * 0.06
+            lp_r = lp_r * 0.94 + n2 * 0.06
+            let swell = 0.55 + 0.45 * std.f64.sin(two_pi * 0.25 * t)
+            let rumble = std.f64.sin(two_pi * 52.0 * t) * std.f64.exp(-t * 0.8) * 0.22
+            sl = (lp_l * 1.4 * swell + rumble) * env
+            sr_v = (lp_r * 1.4 * swell + rumble) * env
+        } else if is_drop {
+            let sweep_hz = 130.0 * std.f64.exp(-t * 1.8) + 32.0
+            let body = std.f64.sin(two_pi * sweep_hz * t) * std.f64.exp(-t * 0.9) * 0.55
+            lp_l = lp_l * 0.85 + n1 * 0.15
+            let burst = lp_l * std.f64.exp(-t * 6.0) * 0.35
+            sl = (body + burst) * env
+            sr_v = (body + burst * 0.95) * env
+        } else if is_chime {
+            let f1 = 523.25
+            let f2 = 659.25
+            let f3 = 783.99
+            let f4 = 1046.5
+            let dec = std.f64.exp(-t * 1.4)
+            sl = (std.f64.sin(two_pi * f1 * t) * 0.25 + std.f64.sin(two_pi * f2 * t) * 0.2 + std.f64.sin(two_pi * f3 * t) * 0.15) * dec * env
+            sr_v = (std.f64.sin(two_pi * f2 * t) * 0.2 + std.f64.sin(two_pi * f3 * t) * 0.2 + std.f64.sin(two_pi * f4 * t) * 0.18) * dec * env
+        } else {
+            // Warm atmospheric texture with gentle harmonic pulse
+            lp_l = lp_l * 0.96 + n1 * 0.04
+            lp_r = lp_r * 0.96 + n2 * 0.04
+            let tone = std.f64.sin(two_pi * 220.0 * t) * 0.14 + std.f64.sin(two_pi * 330.0 * t) * 0.09
+            sl = (lp_l * 0.8 + tone) * env
+            sr_v = (lp_r * 0.8 + tone * 0.96) * env
+        }
+
+        let idx = f * 2
+        out.samples[idx] = soft_clip(sl.to_f32())
+        out.samples[idx + 1] = soft_clip(sr_v.to_f32())
+    }
+    move out
+}

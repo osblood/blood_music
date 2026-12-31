@@ -1,0 +1,218 @@
+/// Full-resolution GPU texture generators for Album Cover Art, Stereo Waveform,
+/// ABC Piano Roll, Spin Turntable Disc, and Audio-Reactive Music Video Frame.
+namespace hmusic_ui
+
+priv fn set_px(mut pixels: Vec<u8>, w: u32, h: u32, x: u32, y: u32, r: u8, g: u8, b: u8) {
+    if x >= w || y >= h { return }
+    let idx = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+    pixels[idx] = r
+    pixels[idx + 1] = g
+    pixels[idx + 2] = b
+    pixels[idx + 3] = 255u8
+}
+
+/// Render mirrored stereo waveform texture (`w x h`) with played/unplayed accent tint and playhead line.
+pub fn render_waveform_image(peaks: Vec<f32>, play_ratio: f64, dark: bool, w: u32, h: u32) -> image.Image {
+    let bg_r: u8 = if dark { 18u8 } else { 244u8 }
+    let bg_g: u8 = if dark { 20u8 } else { 246u8 }
+    let bg_b: u8 = if dark { 26u8 } else { 250u8 }
+    let pixels = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 255u8)
+    for y in 0..h {
+        for x in 0..w {
+            set_px(mut pixels, w, h, x, y, bg_r, bg_g, bg_b)
+        }
+    }
+    let cy = h / 2
+    let play_x = std.num.clamp(std.f64.round(play_ratio * w.to_f64()).to_i64(), 0i64, (w - 1).to_i64()).to_u32()
+    for x in 0..w {
+        let cr: u8 = if dark { 38u8 } else { 215u8 }
+        set_px(mut pixels, w, h, x, cy, cr, cr + 2u8, cr + 6u8)
+    }
+    let n = peaks.len()
+    if n > 0 {
+        let bar_step = std.num.max(2u32, w / n.to_u32())
+        let bar_w = std.num.max(1u32, bar_step - 2)
+        for bi in 0..n {
+            let amp = std.f32.clamp(peaks[bi], 0.06, 1.0)
+            let half_h = std.num.max(2u32, (amp.to_f64() * (h.to_f64() * 0.44)).to_u32())
+            let x0 = bi.to_u32() * bar_step + 1
+            let played = x0 <= play_x
+            let r: u8 = if played { 245u8 } else if dark { 112u8 } else { 150u8 }
+            let g: u8 = if played { 114u8 } else if dark { 126u8 } else { 160u8 }
+            let b: u8 = if played { 66u8 } else if dark { 154u8 } else { 182u8 }
+            let y0 = if cy > half_h { cy - half_h } else { 2u32 }
+            let y1 = std.num.min(h - 2, cy + half_h)
+            for bx in x0..std.num.min(w, x0 + bar_w) {
+                for by in y0..y1 {
+                    set_px(mut pixels, w, h, bx, by, r, g, b)
+                }
+            }
+        }
+    }
+    for y in 2..(h - 2) {
+        set_px(mut pixels, w, h, play_x, y, 255u8, 224u8, 178u8)
+        if play_x + 1 < w { set_px(mut pixels, w, h, play_x + 1, y, 245u8, 114u8, 66u8) }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// Render a piano-roll visualization (`w x h`) of an `AbcScore`'s compiled MIDI notes.
+pub fn render_piano_roll_image(abc_text: str, dark: bool, w: u32, h: u32) -> image.Image {
+    let pixels = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 255u8)
+    let bg_r: u8 = if dark { 15u8 } else { 246u8 }
+    let bg_g: u8 = if dark { 17u8 } else { 248u8 }
+    let bg_b: u8 = if dark { 22u8 } else { 252u8 }
+    let grid_r: u8 = if dark { 32u8 } else { 224u8 }
+    let grid_g: u8 = if dark { 36u8 } else { 228u8 }
+    let grid_b: u8 = if dark { 46u8 } else { 236u8 }
+
+    for y in 0..h {
+        let is_row = (y % 14) == 0
+        for x in 0..w {
+            let is_col = (x % 40) == 0
+            if is_row || is_col {
+                set_px(mut pixels, w, h, x, y, grid_r, grid_g, grid_b)
+            } else {
+                set_px(mut pixels, w, h, x, y, bg_r, bg_g, bg_b)
+            }
+        }
+    }
+
+    let score = music_score.parse_abc(abc_text)
+    let total_beats: f64 = 16.0
+    for ev in score.notes {
+        let end_b = ev.start_beat + ev.duration_beats
+        if end_b > total_beats { total_beats = end_b }
+    }
+    let min_midi: i32 = 48
+    let max_midi: i32 = 84
+    let span_midi = (max_midi - min_midi).to_f64()
+
+    for ev in score.notes {
+        if ev.is_rest || ev.midi_pitch < 0 { continue }
+        let x0 = std.num.clamp(((ev.start_beat / total_beats) * (w - 8).to_f64()).to_i64() + 4, 2i64, (w - 3).to_i64()).to_u32()
+        let nw = std.num.max(4u32, ((ev.duration_beats / total_beats) * (w - 8).to_f64()).to_u32())
+        let x1 = std.num.min(w - 2, x0 + nw - 1)
+        let norm_p = std.num.clamp((ev.midi_pitch - min_midi).to_f64() / span_midi, 0.0, 1.0)
+        let yc = (h - 10).to_i64() - std.f64.round(norm_p * (h - 20).to_f64()).to_i64()
+        let y0 = std.num.clamp(yc - 3, 2i64, (h - 8).to_i64()).to_u32()
+        let y1 = std.num.min(h - 2, y0 + 6)
+        let is_high = ev.midi_pitch >= 67
+        let nr: u8 = if is_high { 245u8 } else { 139u8 }
+        let ng: u8 = if is_high { 114u8 } else { 92u8 }
+        let nb: u8 = if is_high { 66u8 } else { 246u8 }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                set_px(mut pixels, w, h, x, y, nr, ng, nb)
+            }
+        }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// Display an uploaded GPU `ui.ImageId`, falling back to a crisp dark bezel placeholder in hostless tests.
+pub fn draw_gpu_image(mut v: ui.View<Msg>, key: str, img_id: ui.ImageId, w: f32, h: f32, desc: str) {
+    if !img_id.is_none() {
+        v.image(key, ui.Size { w, h }, img_id)
+        v.describe_image(desc)
+        return
+    }
+    v.rect(key, ui.Box {
+        w: .Fixed(w), h: .Fixed(h)
+        style: v.style(ui.Style { bg: .Some(ui_hex(20, 22, 28)), radius: 6.0 })
+    })
+}
+
+/// Upload all 9 GPU textures synchronously onto a headless `ui.Window` (for `--snap`).
+pub fn upload_all_textures(mut s: Model, mut sh: ui.Window) needs { ui.WindowHost } {
+    let rec = s.current_song()
+    let cover = music_audio.render_cover_art(rec.options.seed, "${rec.artwork_style} ${rec.caption}", 220, 220)
+    s.cover_tex = sh.upload_image(cover.pixels, cover.w.to_u64(), cover.h.to_u64())
+
+    let play_ratio = if rec.plan.duration > 0 { s.play_pos_s / rec.plan.duration.to_f64() } else { 0.0 }
+    let wave = render_waveform_image(rec.waveform, play_ratio, s.dark, 540, 72)
+    s.wave_tex = sh.upload_image(wave.pixels, wave.w.to_u64(), wave.h.to_u64())
+
+    let roll = render_piano_roll_image(rec.abc_score, s.dark, 640, 150)
+    s.roll_tex = sh.upload_image(roll.pixels, roll.w.to_u64(), roll.h.to_u64())
+
+    let spin_cap = s.session.spin.build_caption()
+    let spin_img = music_audio.render_cover_art(rec.options.seed + 19, spin_cap, 220, 220)
+    s.spin_tex = sh.upload_image(spin_img.pixels, spin_img.w.to_u64(), spin_img.h.to_u64())
+
+    let vid_img = music_audio.render_video_frame(s.video_theme, rec.waveform, play_ratio, rec.options.seed, 560, 315)
+    s.video_tex = sh.upload_image(vid_img.pixels, vid_img.w.to_u64(), vid_img.h.to_u64())
+
+    let c0 = music_audio.render_cover_art(s.cover_gallery_seed, "city pop neon", 128, 128)
+    let c1 = music_audio.render_cover_art(s.cover_gallery_seed + 13, "golden jazz", 128, 128)
+    let c2 = music_audio.render_cover_art(s.cover_gallery_seed + 26, "crimson rock", 128, 128)
+    let c3 = music_audio.render_cover_art(s.cover_gallery_seed + 39, "nordic ambient", 128, 128)
+    s.cand_tex_0 = sh.upload_image(c0.pixels, c0.w.to_u64(), c0.h.to_u64())
+    s.cand_tex_1 = sh.upload_image(c1.pixels, c1.w.to_u64(), c1.h.to_u64())
+    s.cand_tex_2 = sh.upload_image(c2.pixels, c2.w.to_u64(), c2.h.to_u64())
+    s.cand_tex_3 = sh.upload_image(c3.pixels, c3.w.to_u64(), c3.h.to_u64())
+
+    s.tex_dirty = false
+}
+
+/// Queue dirty GPU texture uploads into `ui_debug.Wish` for the live desktop window.
+pub fn queue_dirty_textures(mut s: Model, mut wish: ui_debug.Wish) {
+    if s.stale_tex.len() > 0 {
+        for old_id in s.stale_tex { wish.release.push(old_id) }
+        s.stale_tex = []
+    }
+    if !s.tex_dirty { return }
+    let rec = s.current_song()
+
+    let cover = music_audio.render_cover_art(rec.options.seed, "${rec.artwork_style} ${rec.caption}", 220, 220)
+    wish.images.push(ui_debug.Pixels { rgba: cover.pixels, wide: cover.w.to_u64(), high: cover.h.to_u64() })
+
+    let play_ratio = if rec.plan.duration > 0 { s.play_pos_s / rec.plan.duration.to_f64() } else { 0.0 }
+    let wave = render_waveform_image(rec.waveform, play_ratio, s.dark, 540, 72)
+    wish.images.push(ui_debug.Pixels { rgba: wave.pixels, wide: wave.w.to_u64(), high: wave.h.to_u64() })
+
+    let roll = render_piano_roll_image(rec.abc_score, s.dark, 640, 150)
+    wish.images.push(ui_debug.Pixels { rgba: roll.pixels, wide: roll.w.to_u64(), high: roll.h.to_u64() })
+
+    let spin_cap = s.session.spin.build_caption()
+    let spin_img = music_audio.render_cover_art(rec.options.seed + 19, spin_cap, 220, 220)
+    wish.images.push(ui_debug.Pixels { rgba: spin_img.pixels, wide: spin_img.w.to_u64(), high: spin_img.h.to_u64() })
+
+    let vid_img = music_audio.render_video_frame(s.video_theme, rec.waveform, play_ratio, rec.options.seed, 560, 315)
+    wish.images.push(ui_debug.Pixels { rgba: vid_img.pixels, wide: vid_img.w.to_u64(), high: vid_img.h.to_u64() })
+
+    let c0 = music_audio.render_cover_art(s.cover_gallery_seed, "city pop neon", 128, 128)
+    let c1 = music_audio.render_cover_art(s.cover_gallery_seed + 13, "golden jazz", 128, 128)
+    let c2 = music_audio.render_cover_art(s.cover_gallery_seed + 26, "crimson rock", 128, 128)
+    let c3 = music_audio.render_cover_art(s.cover_gallery_seed + 39, "nordic ambient", 128, 128)
+    wish.images.push(ui_debug.Pixels { rgba: c0.pixels, wide: c0.w.to_u64(), high: c0.h.to_u64() })
+    wish.images.push(ui_debug.Pixels { rgba: c1.pixels, wide: c1.w.to_u64(), high: c1.h.to_u64() })
+    wish.images.push(ui_debug.Pixels { rgba: c2.pixels, wide: c2.w.to_u64(), high: c2.h.to_u64() })
+    wish.images.push(ui_debug.Pixels { rgba: c3.pixels, wide: c3.w.to_u64(), high: c3.h.to_u64() })
+
+    s.tex_dirty = false
+}
+
+/// Apply completed GPU texture handles from `ui_debug.News`.
+pub fn apply_uploaded_textures(mut s: Model, images: Vec<ui.ImageId>) -> bool {
+    if images.len() < 9 { return false }
+    if !s.cover_tex.is_none() { s.stale_tex.push(s.cover_tex) }
+    if !s.wave_tex.is_none() { s.stale_tex.push(s.wave_tex) }
+    if !s.roll_tex.is_none() { s.stale_tex.push(s.roll_tex) }
+    if !s.spin_tex.is_none() { s.stale_tex.push(s.spin_tex) }
+    if !s.video_tex.is_none() { s.stale_tex.push(s.video_tex) }
+    if !s.cand_tex_0.is_none() { s.stale_tex.push(s.cand_tex_0) }
+    if !s.cand_tex_1.is_none() { s.stale_tex.push(s.cand_tex_1) }
+    if !s.cand_tex_2.is_none() { s.stale_tex.push(s.cand_tex_2) }
+    if !s.cand_tex_3.is_none() { s.stale_tex.push(s.cand_tex_3) }
+    s.cover_tex = images[0]
+    s.wave_tex = images[1]
+    s.roll_tex = images[2]
+    s.spin_tex = images[3]
+    s.video_tex = images[4]
+    s.cand_tex_0 = images[5]
+    s.cand_tex_1 = images[6]
+    s.cand_tex_2 = images[7]
+    s.cand_tex_3 = images[8]
+    true
+}

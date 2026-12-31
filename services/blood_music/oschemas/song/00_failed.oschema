@@ -1,0 +1,9 @@
+# blood_music.song — error type for song generation and lifecycle RPCs
+
+# io=file read/write failed | invalid=bad prompt or options | not_found=unknown song_id | audio=encoding failed
+FailedKind = "io" | "invalid" | "not_found" | "audio"
+
+Failed = {
+  kind:    FailedKind
+  detail?: str
+}

@@ -1,0 +1,154 @@
+/// Byte-stable prompt contract and music-token handoff ported from `acemusic/lm/contract.py`.
+namespace music_core
+
+pub struct ContractError {
+    pub detail: str
+}
+
+/// Returns true if the lyrics contain no singable words (empty or section tags only).
+pub fn is_instrumental_lyric(lyrics: str) -> bool {
+    let trimmed = lyrics.trim()
+    if trimmed.is_empty() { return true }
+    for raw in trimmed.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        if line.starts_with("[") && line.ends_with("]") { continue }
+        return false
+    }
+    true
+}
+
+/// Format the user prompt identically to ACE Music V1 Flash (`# Caption ... # Lyric ...`).
+/// Truncates to 4096 characters unless `strict` is true, in which case overflow fails.
+pub fn prepare_user_prompt(caption: str, lyrics: str, strict: bool = false) -> str fails { ContractError } {
+    let cap = caption.trim()
+    if cap.is_empty() {
+        fail ContractError { detail: "LM caption cannot be empty" }
+    }
+    let norm_lines: Vec<str> = []
+    for raw in lyrics.replace("\r\n", "\n").replace("\r", "\n").lines() {
+        norm_lines.push(raw.trim().clone())
+    }
+    let norm_lyrics = std.text.join(norm_lines, "\n")
+    if is_instrumental_lyric(norm_lyrics) {
+        norm_lyrics = "[Instrumental]"
+    }
+    let prompt = "# Caption\n$cap\n\n# Lyric\n$norm_lyrics\n"
+    if strict && prompt.len() > MAX_PROMPT_CHARS {
+        fail ContractError { detail: "The description and lyrics must fit 4096 characters with their headings" }
+    }
+    if prompt.len() > MAX_PROMPT_CHARS {
+        let cut = prompt.floor_char_boundary(MAX_PROMPT_CHARS)
+        return prompt[0..cut].clone()
+    }
+    move prompt
+}
+
+/// Format a music semantic token ID (0..32767) as `<|00000|>` .. `<|32767|>`.
+pub fn format_music_token(token: u32) -> str {
+    let t = token % MUSIC_TOKEN_VOCAB
+    let s = "$t"
+    let pad = if s.len() < 5 { 5 - s.len() } else { 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_str("<|")
+    for _ in 0..pad { b.push_byte('0') }
+    b.push_str(s)
+    b.push_str("|>")
+    b.to_str() catch { _ => "<|00000|>" }
+}
+
+/// Parse a `<|NNNNN|>` music token string back to its integer ID in `0..32768`.
+pub fn parse_music_token(tok: str) -> Option<u32> {
+    let t = tok.trim()
+    if t.len() != 9 || !t.starts_with("<|") || !t.ends_with("|>") { return .None }
+    let digits = t[2..7].clone()
+    let parsed: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(v) = parsed else { return .None }
+    if v >= MUSIC_TOKEN_VOCAB.to_u64() { return .None }
+    .Some(v.to_u32())
+}
+
+/// Build the Qwen3.5 Swift chat prompt matching `acemusic/lm/contract.py::build_chat_prompt`.
+pub fn build_chat_prompt(user_prompt: str, use_abc: bool = false, reference_tokens: Vec<u32> = []) -> str {
+    let sys = SYSTEM_PROMPT.trim()
+    let ref_str = if reference_tokens.len() == 0 {
+        "none"
+    } else {
+        let b = std.bytes.Bytes.new()
+        for tok in reference_tokens { b.push_str(format_music_token(tok)) }
+        b.to_str() catch { _ => "none" }
+    }
+    let abc_str = if use_abc { "true" } else { "false" }
+    "<|im_start|>system\n$sys<|im_end|>\n<|im_start|>user\n${user_prompt}\n\n# Reference\n$ref_str\nuse_abc: $abc_str<|im_end|>\n<|im_start|>assistant\n"
+}
+
+/// Deterministic musical plan inference from caption, lyrics, and overrides (Stage 1).
+pub fn infer_plan_from_prompt(caption: str, lyrics: str, opts: GenerationOptions) -> SongPlan {
+    let lo = std.text.ascii_lower_str(caption)
+
+    // Detect explicit BPM in caption (e.g., "124 bpm" or "bpm 128") or infer by genre.
+    let bpm: u32 = if opts.bpm_override >= 40 && opts.bpm_override <= 240 {
+        opts.bpm_override
+    } else if lo.contains("house") || lo.contains("techno") || lo.contains("edm") || lo.contains("dance") {
+        124
+    } else if lo.contains("drum and bass") || lo.contains("dnb") || lo.contains("metal") || lo.contains("punk") {
+        160
+    } else if lo.contains("ballad") || lo.contains("lofi") || lo.contains("lo-fi") || lo.contains("ambient") || lo.contains("new age") {
+        76
+    } else if lo.contains("reggae") || lo.contains("dub") || lo.contains("r&b") || lo.contains("gospel") {
+        84
+    } else if lo.contains("jazz") || lo.contains("blues") || lo.contains("shuffle") {
+        108
+    } else if lo.contains("city pop") || lo.contains("synth") || lo.contains("funk") || lo.contains("disco") {
+        116
+    } else if lo.contains("country") || lo.contains("folk") || lo.contains("indie") {
+        104
+    } else if lo.contains("rock") {
+        128
+    } else {
+        112
+    }
+
+    let keyscale = if !opts.key_override.trim().is_empty() {
+        opts.key_override.trim().clone()
+    } else if lo.contains("minor") || lo.contains("dark") || lo.contains("sad") || lo.contains("cinematic") || lo.contains("blues") || lo.contains("rock") {
+        "A minor"
+    } else if lo.contains("jazz") || lo.contains("city pop") || lo.contains("r&b") || lo.contains("soul") {
+        "F major"
+    } else if lo.contains("gospel") || lo.contains("uplifting") || lo.contains("country") || lo.contains("folk") {
+        "G major"
+    } else if lo.contains("electronic") || lo.contains("synth") || lo.contains("house") {
+        "D minor"
+    } else {
+        "C major"
+    }
+
+    let meter = if !opts.meter_override.trim().is_empty() {
+        opts.meter_override.trim().clone()
+    } else if lo.contains("waltz") || lo.contains("3/4") {
+        "3"
+    } else if lo.contains("6/8") {
+        "6"
+    } else {
+        "4"
+    }
+
+    let lang = if !opts.language_override.trim().is_empty() {
+        opts.language_override.trim().clone()
+    } else if is_instrumental_lyric(lyrics) {
+        "instrumental"
+    } else {
+        "en"
+    }
+
+    let dur = if opts.duration_s >= 5 { std.num.min(opts.duration_s, MAX_DURATION_S) } else { MIN_AUTO_DURATION_S }
+
+    SongPlan {
+        caption: caption.trim().clone()
+        bpm
+        keyscale
+        timesignature: meter
+        duration: dur
+        language: lang
+    }
+}

@@ -1,0 +1,46 @@
+# hero_repo.toml — blood_music
+
+name              = "blood_music"
+display           = "Blood Music"
+description       = "Native local-first AI music creation studio and looped-transformer music generation service in Blood (port of ACE Music V1 Flash) with headless OSchema binary RPC backend (hmusic), PoraUI desktop studio (hmusic_ui), ABC score editor, 48 kHz multi-stem synthesis/mixing, FLAC/WAV export, and Spin radio."
+status            = "construction"
+forge_org         = "blood_code"
+forge_repo        = "blood_music"
+forge_repo_branch = "development"
+
+[[content]]
+name         = "blood_music_docs"
+path         = "docs"
+display      = "Blood Music Docs"
+description  = "Collection marker over the blood_music documentation books."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_music_manual"
+path         = "docs/blood_music_manual"
+display      = "Blood Music Manual"
+description  = "Engineering and user manual for Blood Music (hmusic & hmusic_ui)."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []
+
+[[services]]
+name           = "blood_music"
+path           = "services/blood_music"
+display        = "Blood Music"
+description    = "Headless music generation, ABC score studio, Spin radio, and library binary RPC service (song, studio, spin, library, and system domains)."
+version        = "0.1.0"
+status         = "construction"
+prefix         = ""
+purpose        = ["rpc", "cli"]
+implementation = "other"
+sockets        = []
+dioxuswidgets  = []
+dependencies   = []
+
+[[services.binaries]]
+name        = "hmusic"
+server_args = ["--server"]
+description = "Headless OSchema binary RPC backend (--server) and CLI."

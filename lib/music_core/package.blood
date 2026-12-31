@@ -1,0 +1,6 @@
+/// `music_core`: ACE Music V1 Flash prompt contract, song plans, looped-transformer config,
+/// streaming window geometry, generation options, and structured lyrics parsing.
+Package {
+    name: "music_core"
+    deps: []
+}

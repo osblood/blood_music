@@ -1,0 +1,14 @@
+/// `music_engine`: Song library, persistent store, Spin radio stream, multi-stem Studio,
+/// ACE Music V1 Flash external backend bridge, and JSON command session engine.
+Package {
+    name: "music_engine"
+    deps: [
+        Dep { name: "music_core", source: .Path { path: "../music_core" } }
+        Dep { name: "music_score", source: .Path { path: "../music_score" } }
+        Dep { name: "music_audio", source: .Path { path: "../music_audio" } }
+        Dep { name: "music_examples", source: .Path { path: "../music_examples" } }
+        Dep { name: "audio", source: .Blood }
+        Dep { name: "flac", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+}

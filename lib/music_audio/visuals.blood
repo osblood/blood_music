@@ -1,0 +1,142 @@
+/// Audio-reactive Music Video frame visualizer (6 shader-inspired themes, 16:9 / 9:16 / 1:1)
+/// and selectable Artwork Style renderer.
+namespace music_audio
+
+/// Visual theme for audio-reactive Music Videos.
+@derive(Copy, Eq, std.Json)
+pub enum VideoTheme {
+    SpectrumHorizon
+    VinylOrbit
+    LyricCinema
+    WaveformPulse
+    AuroraRibbon
+    RetroVhs
+}
+
+pub fn VideoTheme.as_str(vt: VideoTheme) -> str {
+    match vt {
+        .SpectrumHorizon => "spectrum_horizon"
+        .VinylOrbit => "vinyl_orbit"
+        .LyricCinema => "lyric_cinema"
+        .WaveformPulse => "waveform_pulse"
+        .AuroraRibbon => "aurora_ribbon"
+        .RetroVhs => "retro_vhs"
+    }
+}
+
+pub fn VideoTheme.label(vt: VideoTheme) -> str {
+    match vt {
+        .SpectrumHorizon => "Spectrum Horizon"
+        .VinylOrbit => "Vinyl Orbit"
+        .LyricCinema => "Lyric Cinema"
+        .WaveformPulse => "Waveform Pulse"
+        .AuroraRibbon => "Aurora Ribbon"
+        .RetroVhs => "Retro VHS"
+    }
+}
+
+pub fn VideoTheme.from_str(s: str) -> VideoTheme {
+    let lo = std.text.ascii_lower_str(s.trim())
+    match lo {
+        "vinyl_orbit" | "vinyl" => .VinylOrbit
+        "lyric_cinema" | "cinema" => .LyricCinema
+        "waveform_pulse" | "pulse" => .WaveformPulse
+        "aurora_ribbon" | "aurora" => .AuroraRibbon
+        "retro_vhs" | "vhs" => .RetroVhs
+        _ => .SpectrumHorizon
+    }
+}
+
+/// Render an audio-reactive Music Video frame (`w x h`) driven by `peaks`, `play_ratio`, `seed`, and `theme`.
+pub fn render_video_frame(theme: VideoTheme, peaks: Vec<f32>, play_ratio: f64, seed: u64, w: u32, h: u32) -> image.Image {
+    let total = w.to_u64() * h.to_u64() * 4
+    let pixels = Vec.filled<u8>(total, 255u8)
+    if w == 0 || h == 0 { return image.Image { w, h, pixels: move pixels } }
+
+    let (r0, g0, b0, r1, g1, b1, ar, ag, ab): (u8, u8, u8, u8, u8, u8, u8, u8, u8) = match theme {
+        .SpectrumHorizon => (10u8, 12u8, 28u8, 38u8, 20u8, 72u8, 248u8, 114u8, 66u8)
+        .VinylOrbit => (14u8, 14u8, 22u8, 52u8, 28u8, 68u8, 244u8, 186u8, 72u8)
+        .LyricCinema => (10u8, 14u8, 18u8, 22u8, 44u8, 62u8, 96u8, 224u8, 210u8)
+        .WaveformPulse => (18u8, 10u8, 26u8, 72u8, 18u8, 66u8, 244u8, 86u8, 184u8)
+        .AuroraRibbon => (8u8, 22u8, 28u8, 22u8, 64u8, 88u8, 74u8, 236u8, 168u8)
+        .RetroVhs => (22u8, 16u8, 14u8, 68u8, 38u8, 24u8, 248u8, 168u8, 82u8)
+    }
+
+    let phase = play_ratio * 12.566 + (seed % 97).to_f64() * 0.1
+    let cx = w.to_f64() * 0.5
+    let cy = h.to_f64() * 0.5
+    let rad_max = std.f64.min(cx, cy) * 0.64
+    let n_peaks = peaks.len()
+
+    for y in 0..h {
+        let fy = y.to_f64() / h.to_f64()
+        let dy = y.to_f64() - cy
+        let is_scan = theme == .RetroVhs && (y % 4 == 0)
+        for x in 0..w {
+            let fx = x.to_f64() / w.to_f64()
+            let dx = x.to_f64() - cx
+
+            let rib = 0.5 + 0.5 * std.f64.sin(fx * 5.0 + phase + std.f64.cos(fy * 3.5))
+            let t_bg = std.num.clamp(fy * 0.72 + rib * 0.28, 0.0, 1.0)
+            let r = lerp_u8(r0, r1, t_bg)
+            let g = lerp_u8(g0, g1, t_bg)
+            let b = lerp_u8(b0, b1, t_bg)
+
+            // Reactive energy bar / orbit overlay
+            let pk: f64 = if n_peaks > 0 {
+                let bi = std.num.min(n_peaks - 1, (fx * n_peaks.to_f64()).to_u64())
+                peaks[bi].to_f64()
+            } else { 0.4 }
+
+            if theme == .VinylOrbit {
+                let dist = std.f64.sqrt(dx * dx + dy * dy)
+                let ring = rad_max * (0.78 + pk * 0.26)
+                if std.f64.abs(dist - ring) < 4.5 || dist < rad_max * 0.24 {
+                    r = ar; g = ag; b = ab
+                }
+            } else if theme == .AuroraRibbon {
+                let ribbon_y = cy + std.f64.sin(fx * 6.283 + phase) * (h.to_f64() * 0.24) * (0.4 + pk)
+                if std.f64.abs(y.to_f64() - ribbon_y) < (10.0 + pk * 18.0) {
+                    r = lerp_u8(r, ar, 0.72)
+                    g = lerp_u8(g, ag, 0.72)
+                    b = lerp_u8(b, ab, 0.72)
+                }
+            } else {
+                // Spectrum / Waveform horizon bars across lower/middle band
+                let bar_h = pk * h.to_f64() * 0.42
+                if std.f64.abs(y.to_f64() - cy) < bar_h * 0.5 {
+                    let stripe = ((x % 8) < 5)
+                    if stripe {
+                        let glow = 1.0 - (std.f64.abs(y.to_f64() - cy) / std.f64.max(1.0, bar_h * 0.5))
+                        r = lerp_u8(r, ar, 0.45 + glow * 0.5)
+                        g = lerp_u8(g, ag, 0.45 + glow * 0.5)
+                        b = lerp_u8(b, ab, 0.45 + glow * 0.5)
+                    }
+                }
+            }
+
+            // Letterbox cinema bars on LyricCinema
+            if theme == .LyricCinema && (fy < 0.11 || fy > 0.89) {
+                r = 8u8; g = 9u8; b = 12u8
+            }
+            if is_scan {
+                r = (r.to_u32() * 82 / 100).to_u8()
+                g = (g.to_u32() * 82 / 100).to_u8()
+                b = (b.to_u32() * 82 / 100).to_u8()
+            }
+
+            let idx = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+            pixels[idx] = r
+            pixels[idx + 1] = g
+            pixels[idx + 2] = b
+            pixels[idx + 3] = 255u8
+        }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// Encode a rendered Music Video frame to PNG bytes.
+pub fn encode_video_frame_png(theme: VideoTheme, peaks: Vec<f32>, play_ratio: f64, seed: u64, w: u32, h: u32) -> Vec<u8> fails { AudioError } {
+    let img = render_video_frame(theme, peaks, play_ratio, seed, w, h)
+    image.png_encode(img) catch { _ => fail AudioError { detail: "Video frame PNG encoding failed" } }
+}

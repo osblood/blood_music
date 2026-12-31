@@ -1,0 +1,20 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "blood_music"
+summary = "Local-first AI music studio and looped-transformer music generation service: songs, speech, SFX, ABC scores, MIDI/SVG, 4-stem mixing, Spin radio, and visuals."
+description = "Generates songs with musical plans and editable ABC scores, synthesizes 48 kHz stereo stems, speech, and sound effects, exports FLAC/WAV/MIDI/Staff SVG/cover PNG/video frames, and runs Spin continuous AI radio."
+keywords = ["music", "song", "audio", "abc", "score", "midi", "stems", "flac", "wav", "speech", "sfx", "spin", "acemusic", "flash"]
+
+purposes = [
+  "generate a full song from a text description and lyrics",
+  "preview a musical song plan in YAML before rendering audio",
+  "retake, rewrite, remix, or cover an existing song",
+  "synthesize speech or sound effects at 48 kHz stereo",
+  "edit and transpose an ABC musical score",
+  "mix vocals, drums, bass, and harmony stems and export stem WAV files",
+  "export a song as lossless FLAC, WAV, Standard MIDI, or sheet music SVG",
+  "spin continuous AI radio tracks from genres, instruments, and moods",
+  "search 200 built-in multilingual example prompts",
+  "render album cover art and audio-reactive music video frames",
+]
