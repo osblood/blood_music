@@ -25,7 +25,7 @@ pub struct ModelInstallStatus {
     pub venv_ready: bool = false
     pub downloading_now: bool = false
     pub models_mb: u64 = 0
-    pub target_mb: u64 = 13000
+    pub target_mb: u64 = 10300
     pub models_dir: str = ""
     pub log_tail: str = ""
 }
@@ -75,7 +75,7 @@ pub fn mlx_install_status(acemusic_bin: str, models_dir: str) -> ModelInstallSta
         if !venv_ok {
             log_tail = "Installing Apple MLX Python runtime (mlx-metal, mlx-audio, transformers)..."
         } else {
-            log_tail = "Downloading ACE Music V1 Flash weights (~13 GB) into $models_dir..."
+            log_tail = "Downloading ACE Music V1 Flash weights (~10.1 GiB) into $models_dir..."
         }
     }
 
@@ -84,7 +84,7 @@ pub fn mlx_install_status(acemusic_bin: str, models_dir: str) -> ModelInstallSta
         venv_ready: venv_ok
         downloading_now: dl_now
         models_mb: mb
-        target_mb: 13000
+        target_mb: 10300
         models_dir: models_dir.clone()
         log_tail
     }
@@ -310,6 +310,13 @@ pub fn mlx_poll_events(base_url: str, remote_id: str, since_seq: u64) -> MlxPoll
             }
         }
     }
+    if std.text.contains(body, "\"status\":\"complete\"") {
+        upd.status = "complete"
+    } else if std.text.contains(body, "\"status\":\"failed\"") {
+        upd.status = "failed"
+    } else if std.text.contains(body, "\"status\":\"stopped\"") {
+        upd.status = "stopped"
+    }
     move upd
 }
 
@@ -321,8 +328,10 @@ pub fn mlx_download_audio(base_url: str, remote_id: str, fmt: str, out_path: str
     ensure_parent(out_path)
     let cmd = std.sys.command("curl")
     cmd.args.push("-fsS")
+    cmd.args.push("--retry")
+    cmd.args.push("2")
     cmd.args.push("--max-time")
-    cmd.args.push("30")
+    cmd.args.push("60")
     cmd.args.push("-o")
     cmd.args.push(out_path.clone())
     cmd.args.push("${base_url}/api/sessions/${remote_id}/$fmt")

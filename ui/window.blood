@@ -745,7 +745,7 @@ priv fn draw_settings_view(s: Model, mut v: ui.View<Msg>) {
                     if s.mlx_info.readiness == "ready" {
                         poraui.button(mut v, "stop_mlx_btn", "Stop MLX Engine", t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm }, .StopMlxEngine)
                     } else {
-                        poraui.button(mut v, "dl_mlx_btn", if ms.downloading_now { "Downloading..." } else { "Download Flash MLX (~13 GB)" }, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm, disabled: ms.downloading_now }, .DownloadMlxModels)
+                        poraui.button(mut v, "dl_mlx_btn", if ms.downloading_now { "Downloading..." } else { "Download Flash MLX (~10.1 GiB)" }, t, poraui.Button { variant: .Secondary, size: .Sm, radius: .Sm, disabled: ms.downloading_now }, .DownloadMlxModels)
                         poraui.button(mut v, "set_start_mlx", "Start MLX Engine", t, poraui.Button { variant: .Primary, size: .Sm, radius: .Sm, icon: .Some(.Sparkles) }, .StartMlxEngine)
                     }
                 }
@@ -754,17 +754,17 @@ priv fn draw_settings_view(s: Model, mut v: ui.View<Msg>) {
                 v.row("step_chips", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                     poraui.chip(mut v, "st_bin", if ms.acemusic_installed { "1. acemusic Binary: Installed" } else { "1. acemusic Binary: Missing" }, t, poraui.Chip { size: .Sm, color: if ms.acemusic_installed { .Success } else { .Default } })
                     poraui.chip(mut v, "st_venv", if ms.venv_ready { "2. Apple MLX Runtime: Ready" } else if ms.downloading_now { "2. Apple MLX Runtime: Installing..." } else { "2. Apple MLX Runtime: Pending" }, t, poraui.Chip { size: .Sm, color: if ms.venv_ready { .Success } else if ms.downloading_now { .Warning } else { .Default } })
-                    poraui.chip(mut v, "st_wt", if ms.models_mb >= 10000 { "3. Flash Weights: ${gb_int}.${gb_dec} GB Ready" } else if ms.downloading_now { "3. Flash Weights: ${gb_int}.${gb_dec} / 13.0 GB..." } else { "3. Flash Weights: ${gb_int}.${gb_dec} / 13.0 GB" }, t, poraui.Chip { size: .Sm, color: if ms.models_mb >= 10000 { .Success } else if ms.downloading_now { .Warning } else { .Default } })
+                    poraui.chip(mut v, "st_wt", if ms.models_mb >= 10000 { "3. Flash Weights: ${gb_int}.${gb_dec} GB Ready" } else if ms.downloading_now { "3. Flash Weights: ${gb_int}.${gb_dec} / 10.3 GB..." } else { "3. Flash Weights: ${gb_int}.${gb_dec} / 10.3 GB" }, t, poraui.Chip { size: .Sm, color: if ms.models_mb >= 10000 { .Success } else if ms.downloading_now { .Warning } else { .Default } })
                     poraui.chip(mut v, "st_srv", if s.mlx_info.readiness == "ready" { "4. MLX Daemon: Ready (${s.mlx_info.flash_precision})" } else if s.mlx_info.readiness == "warming" { "4. MLX Daemon: Loading Models..." } else { "4. MLX Daemon: Stopped" }, t, poraui.Chip { size: .Sm, color: if s.mlx_info.readiness == "ready" { .Success } else if s.mlx_info.readiness == "warming" { .Warning } else { .Default } })
                 }
 
                 // Live download progress bar
                 let prog_lbl = if ms.downloading_now {
-                    "Downloading ACE Music V1 Flash weights into ${hc.models_dir} (${gb_int}.${gb_dec} GB / 13.0 GB)"
+                    "Downloading ACE Music V1 Flash weights into ${hc.models_dir} (${gb_int}.${gb_dec} GB / 10.3 GB)"
                 } else if ms.models_mb >= 10000 {
                     "Flash MLX weights installed in ${hc.models_dir} (${gb_int}.${gb_dec} GB)"
                 } else {
-                    "Weights folder: ${hc.models_dir} (${gb_int}.${gb_dec} GB / 13.0 GB — click Download Flash MLX above or run `make models`)"
+                    "Weights folder: ${hc.models_dir} (${gb_int}.${gb_dec} GB / 10.3 GB — click Download Flash MLX above or run `make models`)"
                 }
                 poraui.progress_bar(mut v, "dl_prog", prog_lbl, .Some(pct_f), t, poraui.Progress { width: 1180.0, height: 10.0, color: if ms.models_mb >= 10000 { .Success } else { .Accent }, show_value: true })
 
