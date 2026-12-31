@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 450" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" role="img">
+  <title>Blood Music Local Apple Silicon AI Pipeline: Qwen4 on oMLX feeding ACE Music V1 Flash MLX</title>
+  <defs>
+    <marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L8 4L0 8z" fill="#64748b"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L8 4L0 8z" fill="#e11d48"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="920" height="450" rx="14" fill="#f8fafc"/>
+  <text x="32" y="40" font-size="19" font-weight="700" fill="#0f172a">Blood Music — Two-Stage Local AI &amp; Pure-Blood Studio Pipeline</text>
+  <text x="32" y="60" font-size="12.5" fill="#475569">100% local on Apple Silicon: Qwen4 songwriting (oMLX :8000) -&gt; ACE Music V1 Flash synthesis (MLX :23765) -&gt; 48 kHz studio output</text>
+
+  <!-- Stage 1: Qwen4 on oMLX -->
+  <rect x="32" y="82" width="266" height="122" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.8"/>
+  <rect x="32" y="82" width="266" height="30" rx="12" fill="#7c3aed"/>
+  <rect x="32" y="98" width="266" height="14" fill="#7c3aed"/>
+  <text x="46" y="102" font-size="13" font-weight="700" fill="#ffffff">1. Qwen4 on oMLX (:8000)</text>
+  <text x="46" y="132" font-size="11.5" fill="#1e293b">• Qwen4-35B-A3B-oQ6e-mtp</text>
+  <text x="46" y="150" font-size="11.5" fill="#1e293b">• Qwen4 Expand &amp; Write Lyrics</text>
+  <text x="46" y="168" font-size="11.5" fill="#1e293b">• Creative lyric Rewrites (~1-4 s)</text>
+  <text x="46" y="186" font-size="11" fill="#64748b">OpenAI /v1/chat/completions</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="298" y1="143" x2="326" y2="143" stroke="#e11d48" stroke-width="2" marker-end="url(#arr-red)"/>
+
+  <!-- Stage 2: ACE Music V1 Flash MLX -->
+  <rect x="330" y="82" width="286" height="122" rx="12" fill="#ffffff" stroke="#e11d48" stroke-width="1.8"/>
+  <rect x="330" y="82" width="286" height="30" rx="12" fill="#e11d48"/>
+  <rect x="330" y="98" width="286" height="14" fill="#e11d48"/>
+  <text x="344" y="102" font-size="13" font-weight="700" fill="#ffffff">2. ACE Music V1 Flash (:23765)</text>
+  <text x="344" y="132" font-size="11.5" fill="#1e293b">• Looped Qwen3.5 2B (24/32/40L)</text>
+  <text x="344" y="150" font-size="11.5" fill="#1e293b">• DSpark + 2B DiT + Oobleck 48k</text>
+  <text x="344" y="168" font-size="11.5" fill="#1e293b">• 768f (30.72 s) windows · 4-bit</text>
+  <text x="344" y="186" font-size="11" fill="#64748b">10.12 GiB weights in ~/hero/var</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="616" y1="143" x2="644" y2="143" stroke="#e11d48" stroke-width="2" marker-end="url(#arr-red)"/>
+
+  <!-- Stage 3: Native Playback & Export -->
+  <rect x="648" y="82" width="240" height="122" rx="12" fill="#ffffff" stroke="#059669" stroke-width="1.8"/>
+  <rect x="648" y="82" width="240" height="30" rx="12" fill="#059669"/>
+  <rect x="648" y="98" width="240" height="14" fill="#059669"/>
+  <text x="662" y="102" font-size="13" font-weight="700" fill="#ffffff">3. 48 kHz Audio &amp; Studio</text>
+  <text x="662" y="132" font-size="11.5" fill="#1e293b">• Direct afplay playback (0 ms)</text>
+  <text x="662" y="150" font-size="11.5" fill="#1e293b">• FLAC, WAV, MP3, M4A, Opus</text>
+  <text x="662" y="168" font-size="11.5" fill="#1e293b">• MIDI, Staff SVG, 4 Stems</text>
+  <text x="662" y="186" font-size="11" fill="#64748b">macOS say 48 kHz neural TTS</text>
+
+  <!-- Vertical connectors down to Binaries -->
+  <line x1="236" y1="204" x2="236" y2="234" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="684" y1="204" x2="684" y2="234" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+
+  <!-- Binaries Row -->
+  <rect x="32" y="238" width="412" height="70" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="48" y="262" font-size="13.5" font-weight="700" fill="#1d4ed8">hmusic_ui — PoraUI Native GPU Desktop Studio (ui/)</text>
+  <text x="48" y="282" font-size="11.5" fill="#334155">Create, Studio (4-Stem + Piano Roll), Spin, Visuals, Editor, 200 Prompts, Models</text>
+  <text x="48" y="298" font-size="11" fill="#64748b">Sync MLX library · Quick style tags · Reference pins · --scene / --snap / --debug</text>
+
+  <rect x="476" y="238" width="412" height="70" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="492" y="262" font-size="13.5" font-weight="700" fill="#15803d">hmusic — Headless OSchema RPC &amp; CLI (server/)</text>
+  <text x="492" y="282" font-size="11.5" fill="#334155">5 OSchema domains (27 RPCs) over rpc_bin.sock · Zero GUI/GPU dependencies</text>
+  <text x="492" y="298" font-size="11" fill="#64748b">CLI: expand, run, plan, speech, sfx, separate, midi, svg, video, spin, profile</text>
+
+  <!-- Connectors to 5 Pure-Blood Libraries -->
+  <line x1="112" y1="308" x2="112" y2="334" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr)"/>
+  <line x1="286" y1="308" x2="286" y2="334" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr)"/>
+  <line x1="460" y1="308" x2="460" y2="334" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr)"/>
+  <line x1="634" y1="308" x2="634" y2="334" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr)"/>
+  <line x1="808" y1="308" x2="808" y2="334" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr)"/>
+
+  <!-- Bottom Row: 5 Pure-Blood Libraries -->
+  <rect x="32" y="338" width="160" height="84" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="44" y="360" font-size="12.5" font-weight="700" fill="#0f172a">music_core</text>
+  <text x="44" y="378" font-size="11" fill="#475569">YAML SongPlan</text>
+  <text x="44" y="394" font-size="11" fill="#475569">Prompt contract</text>
+  <text x="44" y="410" font-size="11" fill="#475569">768f window math</text>
+
+  <rect x="206" y="338" width="160" height="84" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="218" y="360" font-size="12.5" font-weight="700" fill="#0f172a">music_score</text>
+  <text x="218" y="378" font-size="11" fill="#475569">ABC parser/format</text>
+  <text x="218" y="394" font-size="11" fill="#475569">SMF Type 0 MIDI</text>
+  <text x="218" y="410" font-size="11" fill="#475569">Treble Staff SVG</text>
+
+  <rect x="380" y="338" width="160" height="84" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="392" y="360" font-size="12.5" font-weight="700" fill="#0f172a">music_audio</text>
+  <text x="392" y="378" font-size="11" fill="#475569">48 kHz 4-Stem mix</text>
+  <text x="392" y="394" font-size="11" fill="#475569">FLAC/WAV + SFX</text>
+  <text x="392" y="410" font-size="11" fill="#475569">Covers &amp; 6 Videos</text>
+
+  <rect x="554" y="338" width="160" height="84" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="566" y="360" font-size="12.5" font-weight="700" fill="#0f172a">music_examples</text>
+  <text x="566" y="378" font-size="11" fill="#475569">200 Flash prompts</text>
+  <text x="566" y="394" font-size="11" fill="#475569">31 languages</text>
+  <text x="566" y="410" font-size="11" fill="#475569">28 genre families</text>
+
+  <rect x="728" y="338" width="160" height="84" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="740" y="360" font-size="12.5" font-weight="700" fill="#0f172a">music_engine</text>
+  <text x="740" y="378" font-size="11" fill="#475569">Session + Editor</text>
+  <text x="740" y="394" font-size="11" fill="#475569">MLX + oMLX HTTP</text>
+  <text x="740" y="410" font-size="11" fill="#475569">say &amp; ffmpeg bridge</text>
+</svg>

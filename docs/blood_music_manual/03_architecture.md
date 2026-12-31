@@ -1,6 +1,9 @@
 # Architecture & Pipeline
 
-Blood Music follows the Hero two-program Blood workspace standard: a headless OSchema binary RPC service and CLI (**`hmusic`** in `server/`) with zero UI or GPU dependencies, paired with a native GPU PoraUI desktop studio (**`hmusic_ui`** in `ui/`). Both programs compile against five pure-Blood libraries tracked in `lib.own`.
+Blood Music follows the Hero two-program Blood workspace standard: a headless OSchema binary RPC service and CLI (**`hmusic`** in `server/`) with zero UI or GPU dependencies, paired with a native GPU PoraUI desktop studio (**`hmusic_ui`** in `ui/`). Both programs compile against five pure-Blood libraries tracked in `lib.own` and connect directly to your local **Qwen4 on oMLX (`:8000`)** songwriter and **ACE Music V1 Flash on Apple MLX (`:23765`)** neural audio synthesizer.
+
+<!-- mdbooklet:image width="100%" align="center" caption="Blood Music two-stage local Apple Silicon pipeline: Qwen4 on oMLX (:8000) writes production captions and lyrics; ACE Music V1 Flash (:23765) synthesizes 48 kHz studio audio." -->
+![Blood Music Two-Stage Local AI Pipeline](images/pipeline.svg)
 
 ## Pure-Blood Library Stack
 

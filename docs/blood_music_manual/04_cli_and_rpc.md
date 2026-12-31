@@ -7,7 +7,8 @@ The headless **`hmusic`** binary runs every Blood Music workflow from the termin
 <!-- mdbooklet:avoid-break-start -->
 | Command | Purpose |
 | --- | --- |
-| `hmusic run [DESC] [--example ID] [--lyrics-file F] [--duration S] [--bpm N] [--passes 1\|2\|3] [-o out.flac]` | Generate a song and export 48 kHz lossless FLAC or WAV |
+| `hmusic expand IDEA [--instrumental] [--model M] [--json]` | Expand a one-sentence idea into title, caption, structured lyrics, BPM, and key using local Qwen4 on oMLX (`:8000`) |
+| `hmusic run [DESC] [--example ID] [--lyrics-file F] [--duration S] [--bpm N] [--passes 1\|2\|3] [-o out.flac]` | Generate a song via Apple MLX (`:23765`, auto-detected) or offline CPU synth and export 48 kHz lossless FLAC or WAV |
 | `hmusic plan DESC [-o plan.yaml]` | Preview Stage 1 musical plan in ACE Music YAML format |
 | `hmusic speech TEXT [--voice soprano\|baritone\|alto\|choir\|vocoder] [-o out.flac]` | Synthesize a 48 kHz Speech (TTS) clip |
 | `hmusic sfx DESC [--duration S] [-o out.wav]` | Synthesize a 48 kHz stereo Sound Effect |
