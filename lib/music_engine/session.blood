@@ -643,8 +643,11 @@ pub fn Session.export_audio(mut s: Session, song_id: str, out_path: str, format:
     std.sys.Fs.write_atomic(out_path, bytes.view_of()) catch {
         std.sys.IoError { path, kind } => fail EngineError { detail: "I/O $kind writing $path" }
     }
-    if is_flac { s.songs[idx].audio_flac_path = out_path.clone() }
-    else { s.songs[idx].audio_wav_path = out_path.clone() }
+    if is_flac {
+        s.songs[idx].audio_flac_path = out_path.clone()
+    } else if !std.text.contains(out_path, "blood_music_play.wav") {
+        s.songs[idx].audio_wav_path = out_path.clone()
+    }
     bytes.len()
 }
 

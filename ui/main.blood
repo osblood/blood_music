@@ -14,9 +14,9 @@ priv fn wants_capture(args: Vec<str>) -> bool {
 }
 
 priv fn stop_local_audio() needs { std.sys.Process, std.sys.Stdio } {
-    let cmd = std.sys.command("pkill")
-    cmd.args.push("-f")
-    cmd.args.push("blood_music_play.wav")
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("if [ -f /tmp/blood_music_afplay.pid ]; then kill $$(cat /tmp/blood_music_afplay.pid) 2>/dev/null || true; rm -f /tmp/blood_music_afplay.pid; fi; pkill -f 'afplay.*blood_music' 2>/dev/null || true")
     let _ = std.sys.Process.run(cmd) catch {
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("audio stop io: $kind"); return }
         std.sys.Nonzero { .. } => { return }
@@ -26,18 +26,43 @@ priv fn stop_local_audio() needs { std.sys.Process, std.sys.Stdio } {
 priv fn play_local_audio(mut s: Model) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     stop_local_audio()
     let cur = s.current_song()
-    let wav_path = "/tmp/blood_music_play.wav"
-    let _ = s.session.export_audio(cur.id, wav_path, "wav", 16) catch {
-        music_engine.EngineError { detail } => { s.push_toast("Play Error", detail, .Danger); return }
+    let play_path = ""
+
+    // 1. Direct zero-copy playback if real WAV already exists on disk (Flash MLX or macOS say)
+    if !cur.audio_wav_path.is_empty() && (std.sys.Fs.exists(cur.audio_wav_path) ?? false) {
+        play_path = cur.audio_wav_path.clone()
+    } else if !cur.remote_session_id.is_empty() {
+        // 2. Fetch real 48 kHz studio WAV on demand from local Apple MLX daemon
+        let exp_dir = if s.host_caps.exports_dir.is_empty() { "/tmp/blood_music_exports" } else { s.host_caps.exports_dir.clone() }
+        let cached = std.path.join(exp_dir, "${cur.id}_mlx.wav")
+        let dl = music_engine.mlx_download_audio(music_engine.MLX_DEFAULT_URL, cur.remote_session_id, "wav", cached) catch {
+            music_engine.EngineError { detail } => { s.push_toast("MLX Audio Fetch", detail, .Warning); 0 }
+        }
+        if dl > 44 {
+            let _ = s.session.apply_real_wav(cur.id, cached, "flash_mlx")
+            s.tex_dirty = true
+            play_path = cached
+        }
     }
-    // Fully detached stdin/stdout/stderr (`</dev/null >/dev/null 2>&1 &`) so the UI never blocks!
+
+    // 3. Fallback: render local WAV without clobbering `audio_wav_path`
+    if play_path.is_empty() {
+        let wav_path = "/tmp/blood_music_play.wav"
+        let _ = s.session.export_audio(cur.id, wav_path, "wav", 16) catch {
+            music_engine.EngineError { detail } => { s.push_toast("Play Error", detail, .Danger); return }
+        }
+        play_path = wav_path
+    }
+
+    // Fully detached `afplay` (no subshell wrapper!) with exact PID in /tmp/blood_music_afplay.pid
     let cmd = std.sys.command("sh")
     cmd.args.push("-c")
-    cmd.args.push("(afplay -v ${s.volume} '$wav_path' || paplay '$wav_path' || aplay -q '$wav_path') </dev/null >/dev/null 2>&1 &")
+    cmd.args.push("if command -v afplay >/dev/null 2>&1; then afplay -v ${s.volume} '$play_path' </dev/null >/dev/null 2>&1 & else aplay -q '$play_path' </dev/null >/dev/null 2>&1 & fi; echo $$! > /tmp/blood_music_afplay.pid")
     let _ = std.sys.Process.run(cmd) catch {
         std.sys.IoError { kind, .. } => { s.push_toast("Audio Error", "Player I/O ($kind)", .Danger); return }
         std.sys.Nonzero { .. } => { s.push_toast("Audio Error", "Player returned non-zero", .Danger); return }
     }
+    s.status_msg = "Playing '${cur.title}' (${cur.backend_used})"
 }
 
 priv fn run_pending_mlx_ops(mut s: Model, now_ns: u64, mut last_poll_ns: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
@@ -74,7 +99,7 @@ priv fn run_pending_mlx_ops(mut s: Model, now_ns: u64, mut last_poll_ns: u64) ->
         changed = true
     }
 
-    // 1b. Qwen4 on local oMLX songwriting expansion & lyric rewriting
+    // 1b. Qwen4 on local oMLX songwriting expansion, lyrics authoring, & lyric rewriting
     if s.pending_omlx_expand {
         s.pending_omlx_expand = false
         let raw_cap = s.caption_area.value().to_owned()
@@ -90,6 +115,38 @@ priv fn run_pending_mlx_ops(mut s: Model, now_ns: u64, mut last_poll_ns: u64) ->
         } else {
             s.push_toast("Expanded Prompt", "Generated full description and Verse/Chorus lyrics")
         }
+        changed = true
+    }
+    if s.pending_omlx_write_lyrics {
+        s.pending_omlx_write_lyrics = false
+        let cap = s.caption_area.value().to_owned()
+        if music_engine.omlx_write_lyrics(s.omlx_info.url, s.omlx_info.active_model, s.draft_title, cap) is .Some(lyr) {
+            s.lyrics_area = poraui.TextAreaState.new(lyr)
+            s.instrumental_only = false
+            s.push_toast("Lyrics Written (Qwen4)", "Structured lyrics ready via ${s.omlx_info.active_model}")
+        } else {
+            let (_, fallback) = music_engine.expand_simple_idea(cap, false)
+            s.lyrics_area = poraui.TextAreaState.new(fallback)
+            s.push_toast("Lyrics Ready", "Generated structured Verse/Chorus lyrics")
+        }
+        changed = true
+    }
+    if s.pending_mlx_stop_session {
+        s.pending_mlx_stop_session = false
+        let rid = s.active_mlx_remote_id.clone()
+        let _ = music_engine.mlx_stop_session(music_engine.MLX_DEFAULT_URL, rid)
+        s.active_mlx_remote_id = ""
+        s.active_mlx_song_id = ""
+        s.mlx_stage_text = ""
+        s.push_toast("MLX Stopped", "Stopped active generation", .Default)
+        changed = true
+    }
+    if s.pending_mlx_sync_lib {
+        s.pending_mlx_sync_lib = false
+        let n = s.session.sync_mlx_library(music_engine.MLX_DEFAULT_URL)
+        s.sync_studio_abc()
+        s.tex_dirty = true
+        s.push_toast("MLX Library Synced", if n > 0 { "Imported $n real AI tracks from Apple MLX" } else { "Library is up to date with Apple MLX" })
         changed = true
     }
     if !s.pending_omlx_rewrite_id.is_empty() {
@@ -286,8 +343,13 @@ pub fn main() -> u8 {
         s.omlx_info = music_engine.omlx_probe(music_engine.OMLX_DEFAULT_URL)
         if s.mlx_info.readiness == "ready" {
             s.session.backend.active_backend = .Mlx
+            let synced = s.session.sync_mlx_library(music_engine.MLX_DEFAULT_URL)
+            if synced > 0 {
+                s.sync_studio_abc()
+                s.tex_dirty = true
+            }
             if s.omlx_info.online {
-                s.status_msg = "MLX Ready (${s.mlx_info.flash_precision}) + oMLX (${s.omlx_info.active_model})"
+                s.status_msg = "MLX Ready (${s.mlx_info.flash_precision}) + oMLX (${s.omlx_info.active_model}) · ${s.session.songs.len()} tracks"
             } else {
                 s.status_msg = "MLX Ready — ACE Music V1 Flash (${s.mlx_info.flash_precision}) active"
             }

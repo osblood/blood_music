@@ -377,3 +377,113 @@ pub fn Session.apply_real_wav(mut s: Session, song_id: str, wav_path: str, backe
     s.songs[idx].audio_wav_path = wav_path.clone()
     true
 }
+
+/// Stop an in-progress generation on the local Apple MLX daemon (`POST /api/sessions/{id}/stop`).
+pub fn mlx_stop_session(base_url: str, remote_id: str) -> bool needs { std.sys.Process } {
+    if remote_id.trim().is_empty() { return false }
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("--max-time")
+    cmd.args.push("3")
+    cmd.args.push("-X")
+    cmd.args.push("POST")
+    cmd.args.push("-H")
+    cmd.args.push("Content-Type: application/json")
+    cmd.args.push("-d")
+    cmd.args.push("{}")
+    cmd.args.push("${base_url}/api/sessions/${remote_id}/stop")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    out.is_some()
+}
+
+@derive(std.Json)
+priv struct MlxLibraryRow {
+    id: str = ""
+    title: str = ""
+    caption: str = ""
+    status: str = ""
+    seconds: f64 = 30.0
+    seed: u64 = 42
+    rating: i32 = 0
+    workspace: str = "default"
+}
+
+@derive(std.Json)
+priv struct MlxLibraryResp {
+    sessions: Vec<MlxLibraryRow> = []
+}
+
+/// Sync completed real AI songs from the local Apple MLX daemon (`GET /api/sessions`) into
+/// `Session.songs` so they appear at the top of the library with real playable 48 kHz AI audio.
+pub fn Session.sync_mlx_library(mut s: Session, base_url: str) -> u64 needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("--max-time")
+    cmd.args.push("2")
+    cmd.args.push("${base_url}/api/sessions")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(res) = out else { return 0 }
+    if res.status != (.Code { code: 0 }) { return 0 }
+    let decoded: Option<MlxLibraryResp> = try std.json.decode<MlxLibraryResp>(res.stdout)
+    let .Some(page) = decoded else { return 0 }
+
+    let added: Vec<SongRecord> = []
+    for row in page.sessions {
+        if row.id.is_empty() || row.status != "complete" { continue }
+        let exists = false
+        for existing in s.songs {
+            if existing.remote_session_id == row.id {
+                exists = true
+                break
+            }
+        }
+        if exists { continue }
+        let seq = s.next_seq
+        s.next_seq += 1
+        let dur = std.num.clamp(std.f64.round(row.seconds).to_u32(), 4u32, 600u32)
+        let plan = music_core.SongPlan {
+            caption: row.caption.clone()
+            bpm: 108
+            keyscale: "F major"
+            timesignature: "4"
+            duration: dur
+            language: "en"
+        }
+        let score = music_score.generate_abc_from_plan(row.title, plan, "", row.seed)
+        let wf: Vec<f32> = []
+        for i in 0..72u64 {
+            let phase = (i.to_f64() * 0.35 + (row.seed % 17).to_f64())
+            let amp = 0.25 + 0.65 * std.f64.abs(std.f64.sin(phase))
+            wf.push(amp.to_f32())
+        }
+        let ws = if row.workspace == "default" || row.workspace.is_empty() { "Default" } else { "Spin" }
+        added.push(SongRecord {
+            id: "mlx_${seq}"
+            title: if row.title.trim().is_empty() { "AI Track #${seq}" } else { row.title.trim().clone() }
+            task_kind: .Song
+            caption: row.caption.clone()
+            lyrics: "[Generated on Apple MLX — ACE Music V1 Flash]"
+            status: .Complete
+            plan
+            abc_score: score.to_abc()
+            options: music_core.GenerationOptions { duration_s: dur, seed: row.seed, backend: .Mlx }
+            stems: music_audio.default_stem_tracks()
+            waveform: move wf
+            origin: "mlx"
+            backend_used: "flash_mlx"
+            workspace: ws
+            liked: row.rating
+            peak_db: -1.0
+            remote_session_id: row.id.clone()
+            created_seq: seq
+        })
+    }
+    if added.len() == 0 { return 0 }
+    let count = added.len()
+    let combined: Vec<SongRecord> = []
+    for r in added { combined.push(r.clone()) }
+    for old in s.songs { combined.push(old.clone()) }
+    s.selected_id = combined[0].id.clone()
+    s.songs = move combined
+    count
+}

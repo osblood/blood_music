@@ -23,6 +23,10 @@ pub enum Msg {
     ToggleSimpleMode
     ToggleInstrumental
     ExpandSimple
+    WriteLyricsOmlx
+    AppendStyleTag { tag: str }
+    ToggleRefMode { kind: str }
+    StopMlxGeneration
     RandomExample
     SavePromptToMine
     SetBatchCount { delta: i32 }
@@ -53,6 +57,12 @@ pub enum Msg {
     // Song library & editing
     SelectSong { id: str }
     DeleteSong { id: str }
+    LibraryQuery { text: str }
+    LibraryFilter { filter: str }
+    LibraryWorkspace { ws: str }
+    ToggleLibraryCovers
+    SyncMlxLibrary
+    OpenWorkspaceTab { tab: u64 }
     ToggleLike
     ReuseInputs
     RetakeSong
@@ -176,6 +186,15 @@ pub struct Model {
     pub prompt_lang: str = "All"
     pub prompt_page: u64 = 0
 
+    // Library search, filters & Reference/Singer/Style pins
+    pub lib_query: str = ""
+    pub lib_filter: str = "All"
+    pub lib_workspace: str = "All"
+    pub lib_covers_view: bool = false
+    pub ref_song_id: str = ""
+    pub ref_singer_id: str = ""
+    pub ref_style_id: str = ""
+
     // Playback state
     pub playing: bool = false
     pub play_pos_s: f64 = 11.4
@@ -188,7 +207,10 @@ pub struct Model {
     pub model_status: music_engine.ModelInstallStatus = music_engine.ModelInstallStatus {}
     pub omlx_info: music_engine.OmlxInfo = music_engine.OmlxInfo {}
     pub pending_omlx_expand: bool = false
+    pub pending_omlx_write_lyrics: bool = false
     pub pending_omlx_rewrite_id: str = ""
+    pub pending_mlx_stop_session: bool = false
+    pub pending_mlx_sync_lib: bool = false
     pub pending_mlx_download: bool = false
     pub pending_mlx_start: bool = false
     pub pending_mlx_stop: bool = false
@@ -322,6 +344,63 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
                 s.lyrics_area = poraui.TextAreaState.new(lyr)
                 s.simple_mode = false
                 s.push_toast("Expanded Prompt", "Generated full description and Verse/Chorus lyrics")
+            }
+        }
+        .WriteLyricsOmlx => {
+            if s.omlx_info.online && !s.omlx_info.active_model.is_empty() {
+                s.pending_omlx_write_lyrics = true
+                s.simple_mode = false
+                s.status_msg = "Qwen4 (${s.omlx_info.active_model}) writing structured lyrics..."
+                s.push_toast("Write Lyrics (Qwen4)", "Drafting lyrics with ${s.omlx_info.active_model}...")
+            } else {
+                let (_, lyr) = music_engine.expand_simple_idea(s.caption_area.value().to_owned(), false)
+                s.lyrics_area = poraui.TextAreaState.new(lyr)
+                s.simple_mode = false
+                s.push_toast("Lyrics Drafted", "Generated structured Verse/Chorus lyrics")
+            }
+        }
+        .AppendStyleTag { tag } => {
+            let cur_cap = s.caption_area.value().to_owned().trim()
+            let next_cap = if cur_cap.is_empty() { tag.clone() } else { "$cur_cap, $tag" }
+            s.caption_area = poraui.TextAreaState.new(next_cap)
+            s.status_msg = "Added style tag: $tag"
+        }
+        .ToggleRefMode { kind } => {
+            let cur = s.current_song()
+            match kind {
+                "ref" => {
+                    if s.ref_song_id.is_empty() {
+                        s.ref_song_id = cur.title.clone()
+                        s.push_toast("Reference Song Pinned", "Using '${cur.title}' as reference")
+                    } else {
+                        s.ref_song_id = ""
+                        s.status_msg = "Cleared reference song"
+                    }
+                }
+                "singer" => {
+                    if s.ref_singer_id.is_empty() {
+                        s.ref_singer_id = cur.title.clone()
+                        s.push_toast("Singer Pinned", "Matching vocal timbre from '${cur.title}'")
+                    } else {
+                        s.ref_singer_id = ""
+                        s.status_msg = "Cleared singer reference"
+                    }
+                }
+                _ => {
+                    if s.ref_style_id.is_empty() {
+                        s.ref_style_id = cur.title.clone()
+                        s.push_toast("Style Pinned", "Matching arrangement style from '${cur.title}'")
+                    } else {
+                        s.ref_style_id = ""
+                        s.status_msg = "Cleared style reference"
+                    }
+                }
+            }
+        }
+        .StopMlxGeneration => {
+            if !s.active_mlx_remote_id.is_empty() {
+                s.pending_mlx_stop_session = true
+                s.status_msg = "Stopping active Apple MLX generation..."
             }
         }
         .RandomExample => {
@@ -481,6 +560,19 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
                 s.push_toast("Deleted", "Removed track from library", .Default)
             }
         }
+        .LibraryQuery { text } => s.lib_query = text.clone()
+        .LibraryFilter { filter } => s.lib_filter = filter.clone()
+        .LibraryWorkspace { ws } => s.lib_workspace = ws.clone()
+        .ToggleLibraryCovers => s.lib_covers_view = !s.lib_covers_view
+        .SyncMlxLibrary => {
+            s.pending_mlx_sync_lib = true
+            s.status_msg = "Syncing real AI tracks from Apple MLX library..."
+        }
+        .OpenWorkspaceTab { tab } => {
+            s.active_tab = tab
+            if tab == 1 { s.sync_studio_abc() }
+            s.tex_dirty = true
+        }
         .ToggleLike => {
             let cur = s.current_song()
             let next_like: i32 = if cur.liked > 0 { 0 } else { 1 }
@@ -519,7 +611,17 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
                 music_engine.EngineError { detail } => { s.push_toast("Retake Error", detail, .Danger); return }
             }
             s.sync_studio_abc(); s.tex_dirty = true
-            s.push_toast("Retake Ready", rec.title)
+            if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                if s.session.find_index(rec.id) is .Some(idx) {
+                    s.session.songs[idx].status = .Generating
+                    s.session.songs[idx].backend_used = "flash_mlx"
+                }
+                s.pending_mlx_submit_id = rec.id.clone()
+                s.mlx_stage_text = "Rendering Retake on Apple MLX..."
+                s.push_toast("Retake -> Apple MLX", rec.title)
+            } else {
+                s.push_toast("Retake Ready", rec.title)
+            }
         }
         .RewriteSong => {
             let cur = s.current_song()
@@ -541,7 +643,17 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
                 music_engine.EngineError { detail } => { s.push_toast("Insert Error", detail, .Danger); return }
             }
             s.sync_studio_abc(); s.tex_dirty = true
-            s.push_toast("Section Inserted", rec.title)
+            if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                if s.session.find_index(rec.id) is .Some(idx) {
+                    s.session.songs[idx].status = .Generating
+                    s.session.songs[idx].backend_used = "flash_mlx"
+                }
+                s.pending_mlx_submit_id = rec.id.clone()
+                s.mlx_stage_text = "Rendering Insert on Apple MLX..."
+                s.push_toast("Insert -> Apple MLX", rec.title)
+            } else {
+                s.push_toast("Section Inserted", rec.title)
+            }
         }
         .CutSong => {
             let cur = s.current_song()
@@ -549,7 +661,17 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
                 music_engine.EngineError { detail } => { s.push_toast("Cut Error", detail, .Danger); return }
             }
             s.sync_studio_abc(); s.tex_dirty = true
-            s.push_toast("Section Cut", rec.title)
+            if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                if s.session.find_index(rec.id) is .Some(idx) {
+                    s.session.songs[idx].status = .Generating
+                    s.session.songs[idx].backend_used = "flash_mlx"
+                }
+                s.pending_mlx_submit_id = rec.id.clone()
+                s.mlx_stage_text = "Rendering Cut on Apple MLX..."
+                s.push_toast("Cut -> Apple MLX", rec.title)
+            } else {
+                s.push_toast("Section Cut", rec.title)
+            }
         }
         .VarySong => {
             let cur = s.current_song()
@@ -557,7 +679,17 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
                 music_engine.EngineError { detail } => { s.push_toast("Vary Error", detail, .Danger); return }
             }
             s.sync_studio_abc(); s.tex_dirty = true
-            s.push_toast("Variation Ready", rec.title)
+            if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                if s.session.find_index(rec.id) is .Some(idx) {
+                    s.session.songs[idx].status = .Generating
+                    s.session.songs[idx].backend_used = "flash_mlx"
+                }
+                s.pending_mlx_submit_id = rec.id.clone()
+                s.mlx_stage_text = "Rendering Variation on Apple MLX..."
+                s.push_toast("Variation -> Apple MLX", rec.title)
+            } else {
+                s.push_toast("Variation Ready", rec.title)
+            }
         }
         .RemixSong => {
             let cur = s.current_song()
@@ -565,7 +697,17 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
                 music_engine.EngineError { detail } => { s.push_toast("Remix Error", detail, .Danger); return }
             }
             s.sync_studio_abc(); s.tex_dirty = true
-            s.push_toast("Remix Ready", rec.title)
+            if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                if s.session.find_index(rec.id) is .Some(idx) {
+                    s.session.songs[idx].status = .Generating
+                    s.session.songs[idx].backend_used = "flash_mlx"
+                }
+                s.pending_mlx_submit_id = rec.id.clone()
+                s.mlx_stage_text = "Rendering Remix on Apple MLX..."
+                s.push_toast("Remix -> Apple MLX", rec.title)
+            } else {
+                s.push_toast("Remix Ready", rec.title)
+            }
         }
         .CoverSong => {
             let cur = s.current_song()
@@ -573,7 +715,17 @@ pub fn handle_msg(mut s: Model, msg: Msg) {
                 music_engine.EngineError { detail } => { s.push_toast("Cover Error", detail, .Danger); return }
             }
             s.sync_studio_abc(); s.tex_dirty = true
-            s.push_toast("Cover Ready", rec.title)
+            if s.session.backend.active_backend == .Mlx && s.mlx_info.readiness == "ready" {
+                if s.session.find_index(rec.id) is .Some(idx) {
+                    s.session.songs[idx].status = .Generating
+                    s.session.songs[idx].backend_used = "flash_mlx"
+                }
+                s.pending_mlx_submit_id = rec.id.clone()
+                s.mlx_stage_text = "Rendering Cover on Apple MLX..."
+                s.push_toast("Cover -> Apple MLX", rec.title)
+            } else {
+                s.push_toast("Cover Ready", rec.title)
+            }
         }
         .EditStudioAbc { change } => { let _ = s.studio_abc_area.apply(change) }
         .ApplyStudioAbc => {

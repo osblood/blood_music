@@ -261,3 +261,18 @@ pub fn omlx_rewrite_lyrics(base_url: str, model: str, caption: str, current_lyri
     if out.trim().is_empty() { return .None }
     .Some(out.trim().clone())
 }
+
+/// Use Qwen4 on local oMLX to write brand-new structured lyrics from a song description.
+pub fn omlx_write_lyrics(base_url: str, model: str, title: str, caption: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if model.trim().is_empty() { return .None }
+    let style = if caption.trim().is_empty() { "melodic pop song with warm vocals" } else { caption.trim().clone() }
+    let sys = "You are a hit songwriter writing lyrics for ACE Music V1 Flash. Output ONLY structured singable lyrics using [Intro], [Verse 1], [Chorus], [Verse 2], [Bridge], [Outro] tags — no title prefix, no explanations, no markdown fences."
+    let prompt = "Title: $title\nStyle & instrumentation: $style\n\nWrite memorable, expressive lyrics matching the style and language."
+    let out = omlx_chat(base_url, model, sys, prompt, 450) catch {
+        EngineError { .. } => return .None
+    }
+    if out.trim().is_empty() { return .None }
+    .Some(out.trim().clone())
+}

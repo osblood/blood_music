@@ -73,6 +73,7 @@ pub struct SongRecord {
     pub artwork_style: str = "Vinyl Aurora"
     pub voice_ref_id: str = ""
     pub style_ref_id: str = ""
+    pub workspace: str = "Default"
     pub liked: i32 = 0
     pub peak_db: f32 = -6.0
     pub audio_wav_path: str = ""
