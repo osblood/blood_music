@@ -2,6 +2,8 @@
 
 **Blood Music** (`blood_music`) is a native, local-first AI music creation studio and headless RPC service written in [Blood](https://blood-lang.org). It brings the complete workflow of [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash) to your desktop with instant offline playback, zero cloud lock-in, and one-click local Apple Silicon MLX acceleration.
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hmusic` is one of them.
+
 Blood Music ships as two lightweight programs: **`hmusic_ui`** (a GPU-accelerated PoraUI desktop studio) and **`hmusic`** (a headless CLI and OSchema binary RPC service with zero UI dependencies). Everything you compose, edit, mix, and export stays on your machine.
 
 ## What You Can Create
