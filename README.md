@@ -46,7 +46,7 @@ hmusic profile                                        # benchmark local synthesi
 
 ## Documentation
 
-See the full engineering and user manual in [docs/blood_music_manual/](docs/blood_music_manual/).
+See the full user manual in [docs/blood_music_manual/](docs/blood_music_manual/).
 
 ## License & Attribution
 

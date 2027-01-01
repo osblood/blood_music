@@ -1,4 +1,6 @@
-# Verification, Snapshots & Installation
+# Building and testing
+
+**`make check` is the gate: it makes the bindings, checks types, lints and runs the unit tests.**
 
 Blood Music verifies every layer deterministically using Blood's guarded test runner (`--guard`), hostless PoraUI UI harnesses, GPU-textured headless PNG captures, and strict `hdocs` manual builds.
 
@@ -44,8 +46,12 @@ hmusic_ui --scene studio --theme dark --size 1280x820 --snap studio_dark.png
 hmusic_ui --scene create --theme light --size 1280x820 --snap create_light.png
 ```
 
-## Troubleshooting
+## Building the books
 
-- **Top bar shows `CPU Synth · Download AI Mod...`:** Offline synthesis is active and works immediately. To enable full neural vocals and instruments on Apple Silicon, open **Models & Setup** and click **Download Flash MLX (~13 GB)** followed by **Start MLX Engine** (or run `make models && make mlx-start`).
-- **MLX engine reports offline:** Verify port `23765` with `make mlx-status` and confirm weights exist under `~/hero/var/blood_music/models`.
-- **Rebuilding this manual:** Run `hdocs check docs/blood_music_manual` followed by `hdocs build docs/blood_music_manual --strict`; outputs are written to `~/Downloads/blood-music-manual/`.
+```bash
+hdocs check docs/blood_music_manual
+hdocs build docs/blood_music_manual --strict
+hdocs build docs/blood_music_specs --strict
+```
+
+`make docs-check` and `make docs-build` do this for the manual only.

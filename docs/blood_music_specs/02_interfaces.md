@@ -1,6 +1,6 @@
-# Command & Local AI API Reference Overview
+# Interfaces
 
-Blood Music exposes its full songwriting, neural synthesis, mixing, Spin radio, and export workflow across four coordinated interfaces:
+**Blood Music is reached in four ways: the window, the command line, the binary RPC socket, and the two local AI services that it calls itself.**
 
 | Interface | Endpoint / Binary | Purpose |
 |---|---|---|

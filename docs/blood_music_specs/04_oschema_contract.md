@@ -1,4 +1,6 @@
-# OSchema Binary RPC Contract
+# OSchema contract
+
+**The pictures on this page are made from the schemas themselves, so they always fit the code.**
 
 Every RPC method, request struct, response struct, and error type of `hmusic --server` is defined in `services/blood_music/oschemas/` across five domains (`library`, `song`, `spin`, `studio`, and `system` — 27 typed RPC methods) and compiled into `server/gen/` via `hoschema`.
 

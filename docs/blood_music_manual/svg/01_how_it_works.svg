@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="Your words become a plan, the plan becomes sound in one of two engines, and the song goes to your library and to files">
+<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto-start-reverse"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto-start-reverse"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
+<rect width="960" height="500" fill="#0a0a0a"/>
+<rect x="20" y="56" width="920" height="294" rx="10" fill="#100e0e" stroke="#3a3431" stroke-width="1" stroke-dasharray="4 5"/>
+<rect x="20" y="20" width="126.11" height="24" fill="#ff4258"/>
+<text x="28" y="37" font-size="14" fill="#0a0a0a" font-weight="600">YOUR COMPUTER</text>
+<rect x="40" y="76" width="190" height="82" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="52" y="101" font-size="14" fill="#f4f1ee" font-weight="600">Your words</text>
+<text x="52" y="121" font-size="13" fill="#c9c3bc">an idea, or the</text>
+<text x="52" y="141" font-size="13" fill="#c9c3bc">whole text</text>
+<rect x="290" y="76" width="190" height="82" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="302" y="101" font-size="14" fill="#f4f1ee" font-weight="600">The plan</text>
+<text x="302" y="121" font-size="13" fill="#c9c3bc">title, tempo, key,</text>
+<text x="302" y="141" font-size="13" fill="#c9c3bc">text and notes</text>
+<rect x="540" y="76" width="180" height="62" rx="6" fill="#161413" stroke="#ff4258" stroke-width="1.5"/>
+<text x="552" y="101" font-size="14" fill="#f4f1ee" font-weight="600">An engine</text>
+<text x="552" y="121" font-size="13" fill="#c9c3bc">makes the sound</text>
+<rect x="770" y="76" width="150" height="82" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="782" y="101" font-size="14" fill="#f4f1ee" font-weight="600">The library</text>
+<text x="782" y="121" font-size="13" fill="#c9c3bc">play, mix and</text>
+<text x="782" y="141" font-size="13" fill="#c9c3bc">change it</text>
+<line x1="234" y1="117" x2="286" y2="117" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<circle cx="260" cy="96" r="12" fill="#ff4258"/>
+<text x="260" y="101" font-size="14" fill="#0a0a0a" text-anchor="middle" font-weight="600">1</text>
+<line x1="484" y1="117" x2="536" y2="117" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<circle cx="510" cy="96" r="12" fill="#ff4258"/>
+<text x="510" y="101" font-size="14" fill="#0a0a0a" text-anchor="middle" font-weight="600">2</text>
+<line x1="724" y1="117" x2="766" y2="117" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<circle cx="745" cy="96" r="12" fill="#ff4258"/>
+<text x="745" y="101" font-size="14" fill="#0a0a0a" text-anchor="middle" font-weight="600">3</text>
+<rect x="300" y="226" width="270" height="102" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="312" y="251" font-size="14" fill="#f4f1ee" font-weight="600">The small engine</text>
+<text x="312" y="271" font-size="13" fill="#c9c3bc">in the app, works at once</text>
+<text x="312" y="291" font-size="13" fill="#c9c3bc">simple tones, no words</text>
+<text x="312" y="311" font-size="13" fill="#c9c3bc">16 seconds at most</text>
+<rect x="600" y="226" width="160" height="102" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="612" y="251" font-size="14" fill="#f4f1ee" font-weight="600">The large model</text>
+<text x="612" y="271" font-size="13" fill="#c9c3bc">sings real words</text>
+<text x="612" y="291" font-size="13" fill="#c9c3bc">only on a newer</text>
+<text x="612" y="311" font-size="13" fill="#c9c3bc">Mac (M1 and up)</text>
+<rect x="780" y="226" width="140" height="102" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="792" y="251" font-size="14" fill="#f4f1ee" font-weight="600">Files</text>
+<text x="792" y="271" font-size="13" fill="#c9c3bc">FLAC, WAV,</text>
+<text x="792" y="291" font-size="13" fill="#c9c3bc">MIDI, a score,</text>
+<text x="792" y="311" font-size="13" fill="#c9c3bc">pictures</text>
+<line x1="560" y1="142" x2="500" y2="222" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+<line x1="680" y1="142" x2="680" y2="222" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+<line x1="850" y1="162" x2="850" y2="222" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<circle cx="874" cy="192" r="12" fill="#ff4258"/>
+<text x="874" y="197" font-size="14" fill="#0a0a0a" text-anchor="middle" font-weight="600">4</text>
+<circle cx="40" cy="382" r="12" fill="#ff4258"/>
+<text x="40" y="387" font-size="14" fill="#0a0a0a" text-anchor="middle" font-weight="600">1</text>
+<text x="64" y="387" font-size="14" fill="#f4f1ee" font-weight="600">You write</text>
+<text x="280" y="387" font-size="13" fill="#c9c3bc">the app fills in what you leave out</text>
+<circle cx="40" cy="418" r="12" fill="#ff4258"/>
+<text x="40" y="423" font-size="14" fill="#0a0a0a" text-anchor="middle" font-weight="600">2</text>
+<text x="64" y="423" font-size="14" fill="#f4f1ee" font-weight="600">The plan is made</text>
+<text x="280" y="423" font-size="13" fill="#c9c3bc">you can read it, and change the notes later</text>
+<circle cx="40" cy="454" r="12" fill="#ff4258"/>
+<text x="40" y="459" font-size="14" fill="#0a0a0a" text-anchor="middle" font-weight="600">3</text>
+<text x="64" y="459" font-size="14" fill="#f4f1ee" font-weight="600">The engine plays it</text>
+<text x="280" y="459" font-size="13" fill="#c9c3bc">which one, you choose in Models &amp; Setup</text>
+</svg>

@@ -21,7 +21,16 @@ dependencies = []
 name         = "blood_music_manual"
 path         = "docs/blood_music_manual"
 display      = "Blood Music Manual"
-description  = "Engineering and user manual for Blood Music (hmusic & hmusic_ui)."
+description  = "For who uses Blood Music: how to start, every screen, the commands, and what does not work yet."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []
+
+[[content]]
+name         = "blood_music_specs"
+path         = "docs/blood_music_specs"
+display      = "Blood Music Specifications"
+description  = "For who works on Blood Music: how it is built, its methods, and how it is tested."
 status       = "ok"
 content_type = "hero_doc"
 dependencies = []

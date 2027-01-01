@@ -1,11 +1,39 @@
-# Architecture & Pipeline
+# Architecture
+
+**Two binaries share five libraries: `hmusic` is the service and the command line, `hmusic_ui` is the window.** This book is for who works on Blood Music. Who uses it reads the *Blood Music Manual*.
 
 Blood Music follows the Hero two-program Blood workspace standard: a headless OSchema binary RPC service and CLI (**`hmusic`** in `server/`) with zero UI or GPU dependencies, paired with a native GPU PoraUI desktop studio (**`hmusic_ui`** in `ui/`). Both programs compile against five pure-Blood libraries tracked in `lib.own` and connect directly to your local **Qwen4 on oMLX (`:8000`)** songwriter and **ACE Music V1 Flash on Apple MLX (`:23765`)** neural audio synthesizer.
 
 <!-- mdbooklet:image width="100%" align="center" caption="Blood Music two-stage local Apple Silicon pipeline: Qwen4 on oMLX (:8000) writes production captions and lyrics; ACE Music V1 Flash (:23765) synthesizes 48 kHz studio audio." -->
 ![Blood Music Two-Stage Local AI Pipeline](images/pipeline.svg)
 
-## Pure-Blood Library Stack
+## Map
+
+```mindmap
+# Blood Music
+- Create
+  - Songs, Speech & Sounds
+  - Simple & Advanced Modes
+  - 7 edits, each a new song
+- Studio
+  - Piano Roll & Transposition
+  - 4-Stem Stereo Mixer
+  - ABC Score
+- Spin & Prompts
+  - 200 Examples
+  - Discs
+  - Groove & Mood Chips
+- Visuals & Editor
+  - 6 Themes
+  - 4 Covers
+  - 4-Lane Timeline
+- Local Engine & RPC
+  - CPU Synth & Apple MLX
+  - hmusic CLI
+  - 5 OSchema Domains (27 RPCs)
+```
+
+## Library stack
 
 <!-- mdbooklet:avoid-break-start -->
 | Package | Responsibility |
@@ -37,7 +65,7 @@ name = "Effective Transformer Layers"
 data = [24, 32, 40]
 ```
 
-## Two-Binary Split
+## Two binaries
 
 - **`hmusic` (`server/`):** Headless OSchema binary RPC daemon (`--server`) exposing 5 domains (`library`, `song`, `spin`, `studio`, `system` — 27 RPC methods total) over `rpc_bin.sock`, plus the full command-line interface. Compiles cleanly on headless Linux servers and build-farm workers without graphics libraries.
 - **`hmusic_ui` (`ui/`):** Native GPU desktop studio built with PoraUI, rendering full-resolution GPU textures (cover art, 48 kHz stereo waveform, MIDI Piano Roll, turntable disc, music video stage), real local audio playback, deterministic `--scene`/`--snap` PNG capture, and `--debug` JSON-RPC inspection.
