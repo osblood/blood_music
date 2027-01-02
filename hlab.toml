@@ -1,0 +1,35 @@
+# What is in this repo. hlab has the rules: `hlab make` lists what it can do here.
+# blood_music: headless OSchema binary RPC backend + CLI (`hmusic`, server/) and native GPU PoraUI window (`hmusic_ui`, ui/).
+
+[[program]]
+name = "hmusic"
+dir = "server"
+
+[[program]]
+name = "hmusic_ui"
+dir = "ui"
+kind = "window"
+
+[[pictures]]
+program = "hmusic_ui"
+scenes = ["create", "library", "studio", "spin", "visuals", "editor", "prompts", "settings", "generate_modal"]
+
+[[task]]
+name = "models"
+line = "Install acemusic Apple MLX engine + download ~13 GB Flash weights into ~/hero/var/blood_music/models"
+run = [["scripts/models.sh"]]
+
+[[task]]
+name = "mlx-start"
+line = "Start the resident ACE Music V1 Flash MLX engine on http://127.0.0.1:23765"
+run = [["scripts/mlx_start.sh"]]
+
+[[task]]
+name = "mlx-stop"
+line = "Stop the resident ACE Music V1 Flash MLX engine"
+run = [["scripts/mlx_stop.sh"]]
+
+[[task]]
+name = "mlx-status"
+line = "Check readiness of the local MLX engine"
+run = [["scripts/mlx_status.sh"]]
