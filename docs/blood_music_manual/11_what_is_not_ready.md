@@ -32,4 +32,4 @@
 
 - `retake`, `replace`, `remix` and `cover` stand in `hmusic --help`, and do not work.
 - The commands on a song know only the four demo songs, and not your library.
-- The service keeps its songs in memory. After a restart only the demo songs are there.
+- The service and the window each keep their own songs: a song of one is not in the other.

@@ -25,6 +25,14 @@ pub layer App: rpcbin.Handler needs { Store, std.sys.Fs, std.sys.Clock } {
             provide { AllDomains } { rpc_follow(index, who, query)? }
         }
     }
+
+    /// Songs are made inside a call, and the window plays them: nothing goes on here when nobody calls.
+    fn rest() -> rpcbin.Resting {
+        let why = Store.unsaved()
+        rpcbin.Resting { busy: if why.is_empty() { [] } else { ["the songs are not stored: $why"] } }
+    }
+
+    fn closing() { let _ = Store.save() }
 }
 
 priv fn about(carried_meta: rpcbin.Carried) -> command_line.About {
@@ -40,10 +48,10 @@ priv fn about(carried_meta: rpcbin.Carried) -> command_line.About {
     }
 }
 
-priv fn serve_with(server: rpcbin.Server, bus: rpcbin.Bus, started: u64, watch: std.sys.SignalWatcher) -> u8
+priv fn serve_with(server: rpcbin.Server, bus: rpcbin.Bus, file: str, session: music_engine.Session, watch: std.sys.SignalWatcher) -> u8
     needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
-    provide { Store.New(started) } {
+    provide { Store.In(file, session, now_seconds()) } {
         provide { App } {
             rpcbin.serve_until_told(server, bus, watch)
         }
@@ -68,8 +76,13 @@ priv fn run_server(service_name: str, info: command_line.About) -> u8
         methods: rpc_methods(service_name)
         carried: info.carried.clone()
     }
+    let file = session_file(service_name)
+    let session = open_session(file) catch { std.sys.IoError { path, kind } => {
+        std.sys.Stdio.eprintln("$service_name: cannot read $path: $kind")
+        return 1
+    } }
     let bus = rpcbin.Bus.new()
-    let code = serve_with(server, bus, now_seconds(), watch)
+    let code = serve_with(server, bus, file, session, watch)
     rpcbin.Bus.close(move bus)
     code
 }

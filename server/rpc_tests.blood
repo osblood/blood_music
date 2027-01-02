@@ -12,7 +12,7 @@ priv fn box_caller() -> rpcbin.SessionInfo {
 }
 
 test "system, library, song, studio, and spin RPC domains" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, Store.New(0), rpcbin.Caller.Is(box_caller()), AllDomains } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, Store.In("/var/session.json", music_engine.Session.demo(), 0), rpcbin.Caller.Is(box_caller()), AllDomains } {
         // System domain
         assert(music_server.system.SystemApi.ping()?)
         let h = music_server.system.SystemApi.health()?
@@ -103,5 +103,54 @@ test "system, library, song, studio, and spin RPC domains" {
         assert(st.ingredients.len() > 0)
         let next = music_server.spin.SpinApi.spin_next()?
         assert(!next.song_id.is_empty())
+    }
+}
+
+priv fn speech(title: str) -> music_server.song.SpeechRequest {
+    music_server.song.SpeechRequest { title: .Some(title.clone()), text: "Good morning", voice: .None, language: .None, speed: .None }
+}
+
+test "songs are there again after a stop, and a new one gets a new id" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Stdio.Null, rpcbin.Caller.Is(box_caller()) } {
+        let file = "/var/hmusic/session.json"
+        let first = provide { Store.In(file, open_session(file)?, 0) } { provide { AllDomains, App } {
+            let made = music_server.song.SongApi.song_speech(speech("One"))?
+            assert(rpcbin.Handler.rest().busy.is_empty())
+            made.summary.id
+        } }
+        provide { Store.In(file, open_session(file)?, 0) } { provide { AllDomains } {
+            assert(music_server.song.SongApi.song_get(first)?.summary.title == "One")
+            assert(music_server.song.SongApi.song_speech(speech("Two"))?.summary.id != first)
+            assert(music_server.song.SongApi.song_list()?.len() == 6)
+        } }
+    }
+}
+
+test "songs that cannot be written keep the service up, and closing tries again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        // A folder at the place of the file.
+        std.sys.Fs.make_dir_all("/var/session.json")?
+        provide { Store.In("/var/session.json", music_engine.Session.demo(), 0) } { provide { App } {
+            let s = Store.snapshot()
+            s.commands_run = 7
+            Store.replace(move s)
+            assert(rpcbin.Handler.rest().busy.len() == 1)
+            std.sys.Fs.remove_tree("/var/session.json")?
+            rpcbin.Handler.closing()
+            assert(rpcbin.Handler.rest().busy.is_empty())
+            let .Ok(kept) = try music_engine.Session.load_from_disk("/var/session.json") else { assert(false); return }
+            assert(kept.commands_run == 7)
+        } }
+    }
+}
+
+test "a file that cannot be read is put aside" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all("/var")?
+        std.sys.write_text("/var/session.json", "{ half")?
+        assert(open_session("/var/session.json")?.songs.len() == 4)
+        assert(!std.sys.Fs.exists("/var/session.json")?)
+        let left = std.sys.Fs.list("/var")?
+        assert(left.len() == 1 && std.sys.Fs.read_text("/var/${left[0].name}")? == "{ half")
     }
 }

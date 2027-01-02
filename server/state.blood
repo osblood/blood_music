@@ -1,4 +1,4 @@
-/// Shared in-memory music library store and caller auth helpers for `blood_music` (`hmusic`).
+/// Shared music library store, kept in a file, and caller auth helpers for `blood_music` (`hmusic`).
 namespace music_server
 
 pub const NAME: str = "blood_music"
@@ -65,29 +65,74 @@ pub fn now_seconds() -> u64 needs { std.sys.Clock } {
 priv struct StoreState {
     session: music_engine.Session
     started_at_s: u64 = 0
+    /// Why the last change is not on the disk. Empty: it is.
+    unsaved: str = ""
 }
 
 /// Shareable session store shared across all RPC domain handlers.
 pub shareable service Store {
     fn snapshot() -> music_engine.Session
+    /// The session from now on, and its file too.
     fn replace(move session: music_engine.Session)
+    /// Writes what could not be written before. What it gives is why that still fails; empty: all is on the disk.
+    fn save() -> str
+    /// Why the last change is not on the disk, without trying again.
+    fn unsaved() -> str
     fn health(now_s: u64) -> music_server.system.Health
 }
 
-priv fn new_store_mutex(started_at_s: u64) -> std.sync.Mutex<StoreState> {
-    std.sync.Mutex.new(StoreState { session: music_engine.Session.demo(), started_at_s })
+/// The file with the songs of this service. The window keeps its own in `library.json`.
+pub fn session_file(service_name: str) -> str needs { std.sys.Env } {
+    let folder = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? "."}/hero/var"
+    "$folder/$service_name/session.json"
 }
 
-pub layer Store.New(started_at_s: u64): Store {
-    let state: std.sync.Mutex<StoreState> = new_store_mutex(started_at_s)
+/// The session as it was at the last stop, or the examples at the first start. A file that cannot be read is put aside, so
+/// that the next change does not write over it.
+pub fn open_session(file: str) -> music_engine.Session needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return music_engine.Session.demo() }
+    music_engine.Session.load_from_disk(file) catch {
+        music_engine.EngineError { detail } => {
+            let aside = "$file.unreadable_${std.sys.Clock.wall().ns / 1_000_000_000}"
+            std.sys.Fs.rename(file, aside)?
+            std.sys.Stdio.eprintln("$detail: it is now $aside, and the examples are here again")
+            music_engine.Session.demo()
+        }
+    }
+}
+
+priv fn write_session(session: music_engine.Session, file: str) -> str needs { std.sys.Fs } {
+    try { let _ = session.save_to_disk(file)?; "" } catch { music_engine.EngineError { detail } => detail }
+}
+
+priv fn new_store_mutex(session: music_engine.Session, started_at_s: u64) -> std.sync.Mutex<StoreState> {
+    std.sync.Mutex.new(StoreState { session: session.clone(), started_at_s })
+}
+
+/// Keeps the session in `file`.
+pub layer Store.In(file: str, session: music_engine.Session, started_at_s: u64): Store needs { std.sys.Fs } {
+    let state: std.sync.Mutex<StoreState> = new_store_mutex(session, started_at_s)
 
     fn snapshot() -> music_engine.Session {
         state.with { mut st => st.session.clone() }
     }
 
     fn replace(move session: music_engine.Session) {
-        state.with { mut st => st.session = move session }
+        // Under the lock, so that an older one never comes after a newer one.
+        state.with { mut st =>
+            st.session = move session
+            st.unsaved = write_session(st.session, file)
+        }
     }
+
+    fn save() -> str {
+        state.with { mut st =>
+            if !st.unsaved.is_empty() { st.unsaved = write_session(st.session, file) }
+            st.unsaved.clone()
+        }
+    }
+
+    fn unsaved() -> str { state.with { mut st => st.unsaved.clone() } }
 
     fn health(now_s: u64) -> music_server.system.Health {
         state.with { mut st =>
